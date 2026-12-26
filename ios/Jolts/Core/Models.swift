@@ -67,6 +67,13 @@ struct Me: Codable, Hashable {
     var name: String
     var createdAt: Double? = nil
     var mainJoltId: String? = nil
+    // S1/S2 economy. Everything is optional so older profiles still decode.
+    var credits: Int? = nil
+    var s2Until: Double? = nil          // epoch ms; S2 is active while this is in the future
+    var inviteCode: String? = nil
+    var invitedBy: String? = nil
+    var inviteCount: Int? = nil
+    var dailyRewardOn: String? = nil    // yyyy-MM-dd of the last claimed daily reward
 }
 
 struct Jolt: Codable, Hashable, Identifiable {
@@ -79,6 +86,9 @@ struct Jolt: Codable, Hashable, Identifiable {
     var isMain: Bool? = false
     var createdAt: Double? = nil
     var updatedAt: Double? = nil
+    var tier: String? = nil            // "s1" Hydrogen (free) or "s2" Helium (invites / credits)
+    var effortDefault: String? = nil   // low | medium | high | max
+    var pinned: Bool? = nil
 }
 
 struct ChatJolt: Codable, Hashable, Identifiable {
@@ -105,6 +115,7 @@ struct ChatSummary: Codable, Hashable, Identifiable {
     var jolts: [ChatJolt]? = []
     var preview: String? = ""
     var updatedAt: Double? = 0
+    var pinned: Bool? = nil
     var isGroup: Bool { kind == "group" }
 }
 
@@ -134,7 +145,8 @@ struct JoltTemplate: Identifiable, Hashable {
 
     var jolt: Jolt {
         Jolt(id: Backend.newId(), name: name, role: role, instructions: instructions, personality: personality,
-             avatar: avatar, isMain: isMain, createdAt: Backend.nowMs(), updatedAt: Backend.nowMs())
+             avatar: avatar, isMain: isMain, createdAt: Backend.nowMs(), updatedAt: Backend.nowMs(),
+             tier: "s1", effortDefault: "medium", pinned: false)
     }
 
     static let chiefOfStaff = JoltTemplate(

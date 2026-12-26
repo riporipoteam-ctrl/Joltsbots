@@ -117,11 +117,27 @@ final class Backend {
     /// Loads the user's profile. A new account gets its profile, main jolt, one specialist
     /// and their chats, so there is no separate onboarding step.
     func ensureProfile(uid: String, email: String, name: String, fresh: Bool = false) async throws -> Me {
-        if !fresh, let existing = try await get("users/\(uid)", as: Me.self) { return existing }
+        if !fresh, var existing = try await get("users/\(uid)", as: Me.self) {
+            // Backfill profiles created before credits and invite codes existed.
+            if existing.credits == nil || existing.inviteCode == nil {
+                if existing.credits == nil { existing.credits = 10 }
+                if existing.inviteCode == nil {
+                    let code = Self.makeInviteCode()
+                    existing.inviteCode = code
+                    try? await root.child("inviteCodes/\(code)").setValue(uid)
+                }
+                try? await set("users/\(uid)", existing)
+            }
+            return existing
+        }
 
         let mainJolt = JoltTemplate.chiefOfStaff.jolt
-        let me = Me(id: uid, email: email, name: name, createdAt: Backend.nowMs(), mainJoltId: mainJolt.id)
+        var me = Me(id: uid, email: email, name: name, createdAt: Backend.nowMs(), mainJoltId: mainJolt.id)
+        me.credits = 10
+        me.inviteCode = Self.makeInviteCode()
+        me.inviteCount = 0
         try await set("users/\(uid)", me)
+        if let code = me.inviteCode { try? await root.child("inviteCodes/\(code)").setValue(uid) }
 
         let team: [Jolt] = [mainJolt, JoltTemplate.researcher.jolt]
         for j in team {
@@ -129,6 +145,45 @@ final class Backend {
             _ = try await createChat(uid: uid, kind: "dm", jolts: [j])
         }
         return me
+    }
+
+    static func makeInviteCode() -> String { String(newId().prefix(8)).uppercased() }
+
+    /// Saves the whole profile document (credits, S2 window, daily reward, invite code).
+    func saveMe(_ me: Me) async throws {
+        try await set("users/\(me.id)", me)
+    }
+
+    func reloadMe(uid: String) async throws -> Me? {
+        try await get("users/\(uid)", as: Me.self)
+    }
+
+    /// Redeems a friend's invite code. The reward is queued under the inviter's own
+    /// inviteRewards node and only the inviter can collect it, so this works without
+    /// writing to another user's profile. Best effort: callers ignore failures.
+    func redeemInvite(code raw: String, me: Me) async throws {
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !code.isEmpty, code != (me.inviteCode ?? "") else { return }
+        let snap = try await root.child("inviteCodes/\(code)").getData()
+        guard let inviterUid = snap.value as? String, inviterUid != me.id else { return }
+        try await root.child("inviteRewards/\(inviterUid)/\(me.id)").setValue(["credits": 10, "days": 7, "at": Backend.nowMs()])
+        var mine = me
+        mine.invitedBy = code
+        try await set("users/\(me.id)", mine)
+    }
+
+    func pendingInviteRewards(uid: String) async throws -> [String] {
+        let snap = try await root.child("inviteRewards/\(uid)").getData()
+        if !snap.exists() { return [] }
+        var ids: [String] = []
+        for child in snap.children {
+            if let c = child as? DataSnapshot, let key = c.key { ids.append(key) }
+        }
+        return ids
+    }
+
+    func clearInviteRewards(uid: String, ids: [String]) async throws {
+        for id in ids { try? await root.child("inviteRewards/\(uid)/\(id)").removeValue() }
     }
 
     func updateName(uid: String, name: String) async throws -> Me {

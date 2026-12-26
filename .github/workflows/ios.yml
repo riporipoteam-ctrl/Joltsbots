@@ -188,12 +188,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG=ios-v1.2.1
-          NOTES="Unsigned ipa. 1.2.1 fixes the app closing the moment you open it (iOS was rejecting the old signature). Delete the old jolts app, then sideload this ipa with AltStore or SideStore and trust your Apple ID under Settings, General, VPN and Device Management. See ios/README.md."
+          TAG=ios-v2.0.0
+          NOTES="Unsigned ipa. 2.0.0 is the dark Liquid Glass rebuild: glass roster with live status, effort slider (Low / Medium / High / Max), S1 vs S2 model tiers, credits, daily reward, invite codes, Details / Library / Computer tabs, and reliable Gemini replies (retry with backoff, model discovery and fallback instead of dying on the first 503). Delete the old jolts app, then sideload this ipa with AltStore or SideStore and trust your Apple ID under Settings, General, VPN and Device Management. See ios/README.md."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --clobber
           else
             gh release create "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --target "$GITHUB_SHA" \
-              --title "jolts iOS 1.2.1" \
+              --title "jolts iOS 2.0.0" \
               --notes "$NOTES"
           fi

@@ -77,14 +77,13 @@ struct AvatarView: View {
     }
 }
 
-/// Change a jolt's avatar: character, colour, accent, accessory or random regenerate.
+/// Change a jolt's avatar: character, colour, accent, accessory or a random mix.
 struct AvatarPicker: View {
     var jolt: Jolt
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var spec: AvatarSpec
     @State private var busy = false
-    @State private var error: String?
 
     init(jolt: Jolt) {
         self.jolt = jolt
@@ -93,38 +92,24 @@ struct AvatarPicker: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    HStack { Spacer(); AvatarView(spec: spec, size: 110); Spacer() }
-                        .listRowBackground(Color.clear)
-                }
-                Section("Character") {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
-                        ForEach(0..<AvatarSpec.characters.count, id: \.self) { i in
-                            Button { spec.character = i } label: {
-                                VStack(spacing: 4) {
-                                    AvatarView(spec: withCharacter(i), size: 54)
-                                    Text(AvatarSpec.characters[i]).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                .padding(4)
-                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(spec.character == i ? Color.joltsAccent : .clear, lineWidth: 2))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Character \(AvatarSpec.characters[i])")
+            ZStack {
+                AuroraBackground()
+                ScrollView {
+                    VStack(spacing: 18) {
+                        preview
+                        characterGrid
+                        swatches(title: "Colour", selection: Binding(get: { spec.color ?? "" }, set: { spec.color = $0 }))
+                        swatches(title: "Accent", selection: Binding(get: { spec.accent ?? "" }, set: { spec.accent = $0 }))
+                        accessoryRow
+                        Button("Surprise me") {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { spec = AvatarSpec.random() }
                         }
+                        .buttonStyle(GhostButtonStyle())
+                        Text("Photo avatars are coming later on iOS.")
+                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.35))
                     }
+                    .padding(18)
                 }
-                Section("Colour") { swatches(selection: Binding(get: { spec.color ?? "" }, set: { spec.color = $0 })) }
-                Section("Accent") { swatches(selection: Binding(get: { spec.accent ?? "" }, set: { spec.accent = $0 })) }
-                Section("Accessory") {
-                    Picker("Accessory", selection: Binding(get: { spec.accessory ?? "none" }, set: { spec.accessory = $0 })) {
-                        ForEach(AvatarSpec.accessories, id: \.self) { Text($0.capitalized).tag($0) }
-                    }
-                }
-                Section {
-                    Button("Surprise me") { spec = AvatarSpec.random() }
-                }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
             }
             .navigationTitle("Avatar")
             .navigationBarTitleDisplayMode(.inline)
@@ -144,26 +129,93 @@ struct AvatarPicker: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
+    }
+
+    private var preview: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().fill(Color.violet.opacity(0.25)).frame(width: 150, height: 150).blur(radius: 22)
+                AvatarView(spec: spec, size: 118, isMain: jolt.isMain ?? false)
+            }
+            Text(jolt.name).font(.system(size: 20, weight: .heavy, design: .rounded)).foregroundStyle(.white)
+        }
+        .padding(.top, 6)
+    }
+
+    private var characterGrid: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("Character")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 12) {
+                ForEach(0..<AvatarSpec.characters.count, id: \.self) { i in
+                    Button {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { spec.character = i }
+                    } label: {
+                        VStack(spacing: 5) {
+                            AvatarView(spec: withCharacter(i), size: 54)
+                            Text(AvatarSpec.characters[i]).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
+                        }
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(spec.character == i ? Color.violet.opacity(0.24) : Color.white.opacity(0.05)))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(spec.character == i ? Color.violet : Color.white.opacity(0.07), lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Character \(AvatarSpec.characters[i])")
+                    .accessibilityAddTraits(spec.character == i ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func swatches(title: String, selection: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading(title)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 10) {
+                ForEach(AvatarSpec.colors, id: \.self) { hex in
+                    Button { selection.wrappedValue = hex } label: {
+                        Circle().fill(Color(hex: hex)).frame(width: 34, height: 34)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(selection.wrappedValue == hex ? 0.95 : 0), lineWidth: 2))
+                            .padding(2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Colour \(hex)")
+                    .accessibilityAddTraits(selection.wrappedValue == hex ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private var accessoryRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("Accessory")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(AvatarSpec.accessories, id: \.self) { a in
+                        Button {
+                            spec.accessory = a
+                        } label: {
+                            Text(a.capitalized)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle((spec.accessory ?? "none") == a ? Color.white : Color.white.opacity(0.55))
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Capsule().fill((spec.accessory ?? "none") == a ? AnyShapeStyle(Color.accentGradient) : AnyShapeStyle(Color.white.opacity(0.06))))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits((spec.accessory ?? "none") == a ? .isSelected : [])
+                    }
+                }
+            }
+        }
+    }
+
+    private func heading(_ s: String) -> some View {
+        Text(s.uppercased()).font(.system(size: 11, weight: .bold)).tracking(0.8).foregroundStyle(.white.opacity(0.45))
     }
 
     private func withCharacter(_ i: Int) -> AvatarSpec {
         var s = spec
         s.character = i
         return s
-    }
-
-    private func swatches(selection: Binding<String>) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
-            ForEach(AvatarSpec.colors, id: \.self) { hex in
-                Button { selection.wrappedValue = hex } label: {
-                    Circle().fill(Color(hex: hex)).frame(width: 32, height: 32)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(selection.wrappedValue == hex ? 0.85 : 0), lineWidth: 2))
-                        .padding(2)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Colour \(hex)")
-                .accessibilityAddTraits(selection.wrappedValue == hex ? .isSelected : [])
-            }
-        }
     }
 }

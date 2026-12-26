@@ -1,38 +1,71 @@
 import SwiftUI
-import UIKit
 
-// Light-first palette that follows the device appearance. The app defaults to the system
-// setting: light on a light phone, dark on a dark phone. Liquid Glass is used on iOS 26+
-// for floating chrome only, with a solid fallback under Reduce Transparency.
-
-extension UIColor {
-    convenience init(hex: Int, alpha: CGFloat = 1) {
-        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255,
-                  green: CGFloat((hex >> 8) & 0xFF) / 255,
-                  blue: CGFloat(hex & 0xFF) / 255,
-                  alpha: alpha)
-    }
-}
+// jolts is dark-first: a deep-space background, soft aurora glows and glass chrome.
+// Liquid Glass is used on iOS 26+ for floating chrome only, with a solid fallback under
+// Reduce Transparency or on older iOS.
 
 extension Color {
     init(hex: String?) {
-        var s = (hex ?? "#6C4CF5").trimmingCharacters(in: .whitespaces)
+        var s = (hex ?? "#7C5CFF").trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("#") { s.removeFirst() }
         var v: UInt64 = 0
         Scanner(string: s).scanHexInt64(&v)
         self.init(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
 
-    static func dynamic(light: UIColor, dark: UIColor) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light })
-    }
+    // Core palette
+    static let ink = Color(hex: "06060B")
+    static let card = Color(hex: "12121D")
+    static let cardHi = Color(hex: "1C1C2B")
+    static let violet = Color(hex: "7C5CFF")
+    static let blue = Color(hex: "4F8BFF")
+    static let aqua = Color(hex: "2ED3B7")
+    static let amber = Color(hex: "FFB84D")
+    static let rose = Color(hex: "FF5C8A")
+    static let danger = Color(hex: "FF4D6D")
 
-    static let joltsBG = Color.dynamic(light: UIColor(hex: 0xF4F5FA), dark: UIColor(hex: 0x0B0B12))
-    static let joltsCard = Color.dynamic(light: UIColor(hex: 0xFFFFFF), dark: UIColor(hex: 0x17171F))
-    static let joltsField = Color.dynamic(light: UIColor(hex: 0xEEF0F6), dark: UIColor(hex: 0x22222E))
-    static let joltsStroke = Color.dynamic(light: UIColor(hex: 0x000000, alpha: 0.08), dark: UIColor(hex: 0xFFFFFF, alpha: 0.10))
-    static let joltsAccent = Color(hex: "#6C4CF5")
-    static let joltsAccentSoft = Color.dynamic(light: UIColor(hex: 0xECE8FF), dark: UIColor(hex: 0x2A2350))
+    // Names kept from the first build so every view shares one palette.
+    static let joltsBG = Color.ink
+    static let joltsCard = Color.card
+    static let joltsField = Color(hex: "1D1D2E")
+    static let joltsStroke = Color.white.opacity(0.09)
+    static let joltsAccent = Color.violet
+    static let joltsAccentSoft = Color.violet.opacity(0.20)
+
+    static let accentGradient = LinearGradient(colors: [Color(hex: "8B6CFF"), Color(hex: "4F8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let warmGradient = LinearGradient(colors: [Color(hex: "FF7A59"), Color(hex: "FF5C8A")], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let mintGradient = LinearGradient(colors: [Color(hex: "2ED3B7"), Color(hex: "4F8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+/// Deep-space backdrop with two slow aurora glows. Used behind every screen.
+struct AuroraBackground: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            Color.ink.ignoresSafeArea()
+            if !reduceTransparency {
+                GeometryReader { geo in
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.violet.opacity(0.42), Color.violet.opacity(0)], center: .center, startRadius: 0, endRadius: geo.size.width * 0.75))
+                            .frame(width: geo.size.width * 1.5, height: geo.size.width * 1.5)
+                            .offset(x: -geo.size.width * 0.45, y: -geo.size.height * 0.35)
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.blue.opacity(0.30), Color.blue.opacity(0)], center: .center, startRadius: 0, endRadius: geo.size.width * 0.7))
+                            .frame(width: geo.size.width * 1.4, height: geo.size.width * 1.4)
+                            .offset(x: geo.size.width * 0.5, y: geo.size.height * 0.45)
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.aqua.opacity(0.14), Color.aqua.opacity(0)], center: .center, startRadius: 0, endRadius: geo.size.width * 0.5))
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .offset(x: geo.size.width * 0.25, y: -geo.size.height * 0.12)
+                    }
+                    .blur(radius: 40)
+                }
+                .ignoresSafeArea()
+            }
+        }
+    }
 }
 
 struct GlassChrome<S: Shape>: ViewModifier {
@@ -68,7 +101,7 @@ struct GlassChrome<S: Shape>: ViewModifier {
     #endif
 
     private func fallback(_ content: Content) -> some View {
-        content.background(.ultraThinMaterial, in: shape).overlay(shape.stroke(Color.joltsStroke, lineWidth: 1))
+        content.background(shape.fill(Color.card.opacity(0.72))).overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 1))
     }
 }
 
@@ -78,24 +111,39 @@ extension View {
         modifier(GlassChrome(shape: shape, interactive: interactive, tint: tint))
     }
 
-    /// Solid card surface for content: white card in light mode, soft dark card in dark mode.
+    /// Dark glass panel used for cards, roster rows and sheets.
+    func glassCard(radius: CGFloat = 24, tint: Color? = nil) -> some View {
+        modifier(GlassCard(radius: radius, tint: tint))
+    }
+
+    /// Solid card surface (kept for older call sites).
     func cardSurface(radius: CGFloat = 18) -> some View {
-        modifier(CardSurface(radius: radius))
+        glassCard(radius: radius)
     }
 }
 
-struct CardSurface: ViewModifier {
-    var radius: CGFloat = 18
-    @Environment(\.colorScheme) private var scheme
+struct GlassCard: ViewModifier {
+    var radius: CGFloat = 24
+    var tint: Color? = nil
 
     func body(content: Content) -> some View {
         content
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.joltsCard)
-                    .shadow(color: Color.black.opacity(scheme == .light ? 0.07 : 0.0), radius: 14, x: 0, y: 5)
+                    .fill(Color.card.opacity(0.82))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(tint?.opacity(0.12) ?? Color.clear)
+                    )
+                    .shadow(color: Color.black.opacity(0.40), radius: 20, x: 0, y: 12)
             )
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.joltsStroke, lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+            )
     }
 }
 
@@ -121,28 +169,42 @@ struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.headline)
+            .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.joltsAccent.opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.4))
+                    .fill(LinearGradient(colors: [Color(hex: "8B6CFF"), Color(hex: "4F8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.35)
+                    .shadow(color: Color.violet.opacity(enabled ? 0.35 : 0), radius: 16, x: 0, y: 8)
             )
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
-/// Small rounded input field background shared by the auth screen.
+/// Quiet secondary button on glass.
+struct GhostButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.07)))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+    }
+}
+
+/// Small rounded input field background shared by auth and detail screens.
 struct FieldBackground: ViewModifier {
     var focused: Bool = false
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.joltsField))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(focused ? Color.joltsAccent.opacity(0.7) : Color.joltsStroke, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.joltsField.opacity(0.9)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(focused ? Color.violet.opacity(0.85) : Color.white.opacity(0.08), lineWidth: 1))
     }
 }
 

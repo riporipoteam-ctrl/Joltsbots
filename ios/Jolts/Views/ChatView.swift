@@ -6,6 +6,8 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft = ""
     @State private var target: String? = nil
+    @State private var effort: EffortLevel = .medium
+    @State private var effortLoaded = false
     @FocusState private var focused: Bool
 
     private var chat: ChatSummary? { store.chat(chatId) }
@@ -18,48 +20,32 @@ struct ChatView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if msgs.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "bubble.left.and.bubble.right").font(.largeTitle).foregroundStyle(.tertiary)
-                            Text("No messages yet.").foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity).padding(.top, 48)
+        ZStack {
+            AuroraBackground()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if msgs.isEmpty { emptyState }
+                        ForEach(msgs) { m in MessageBubble(message: m).id(m.id) }
+                        if !typingJolts.isEmpty { typingRow.id("typing") }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    ForEach(msgs) { m in MessageBubble(message: m).id(m.id) }
-                    if !typingJolts.isEmpty {
-                        HStack(spacing: 8) {
-                            AvatarView(spec: typingJolts.first?.avatar ?? AvatarSpec(), size: 28)
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("\(typingNames) \(typingJolts.count == 1 ? "is" : "are") thinking…")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 9)
-                            .cardSurface(radius: 16)
-                            Spacer(minLength: 40)
-                        }
-                        .id("typing")
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
+                    .padding(.horizontal, 14).padding(.top, 10)
                 }
-                .padding(.horizontal, 14).padding(.top, 10)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Color.joltsBG)
-            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: msgs.count) { _, _ in
-                withAnimation(MotionAware.spring(reduceMotion)) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: typingJolts.count) { _, _ in
-                withAnimation(MotionAware.spring(reduceMotion)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: msgs.count) { _, _ in
+                    withAnimation(MotionAware.spring(reduceMotion)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: typingJolts.count) { _, _ in
+                    withAnimation(MotionAware.spring(reduceMotion)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
         }
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(chat?.title ?? "Chat")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if let j = firstJolt, chat?.isGroup == false {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -70,6 +56,12 @@ struct ChatView: View {
                 }
             }
         }
+        .onAppear {
+            if !effortLoaded, let j = firstJolt {
+                effort = store.effortDefault(for: j)
+                effortLoaded = true
+            }
+        }
         .task(id: chatId) {
             while !Task.isCancelled {
                 await store.loadMessages(chatId)
@@ -78,44 +70,123 @@ struct ChatView: View {
         }
     }
 
-    private var composer: some View {
+    private var emptyState: some View {
         VStack(spacing: 8) {
-            if chat?.isGroup == true {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        targetChip(nil, "Everyone")
-                        ForEach((store.jolts.filter { (chat?.joltIds ?? []).contains($0.id) }), id: \.id) { j in
-                            targetChip(j.id, j.name)
-                        }
-                    }
+            Image(systemName: "bubble.left.and.bubble.right.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.22))
+            Text("No messages yet.").font(.subheadline).foregroundStyle(.white.opacity(0.5))
+        }
+        .frame(maxWidth: .infinity).padding(.top, 56)
+    }
+
+    private var typingRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            AvatarView(spec: typingJolts.first?.avatar ?? AvatarSpec(), size: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(typingNames).font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 4)
+                HStack(spacing: 8) {
+                    TypingDots()
+                    Text("thinking…").font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
             }
+            Spacer(minLength: 48)
+        }
+        .transition(.opacity)
+    }
+
+    // MARK: - composer
+
+    private var composer: some View {
+        VStack(spacing: 10) {
+            if chat?.isGroup == true { groupTargets }
+            effortBar
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(chat?.isGroup == true ? "Message the group…" : "Message \(firstJolt?.name ?? "your jolt")…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
+                TextField("", text: $draft, prompt: Text(chat?.isGroup == true ? "Message the group…" : "Message \(firstJolt?.name ?? "your jolt")…").foregroundStyle(.white.opacity(0.35)), axis: .vertical)
+                    .lineLimit(1...5)
                     .focused($focused)
-                    .fieldStyle(focused: focused)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.white.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(focused ? Color.violet.opacity(0.7) : Color.white.opacity(0.10), lineWidth: 1))
                 Button { submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(Color.joltsAccent.opacity(canSend ? 1 : 0.35)))
+                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .heavy)).foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(canSend ? AnyShapeStyle(Color.accentGradient) : AnyShapeStyle(Color.white.opacity(0.12))))
+                        .shadow(color: Color.violet.opacity(canSend ? 0.45 : 0), radius: 14, x: 0, y: 6)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
             }
         }
-        .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 8)
-        .background(Color.joltsBG.opacity(0.95))
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+        .background(
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Rectangle().fill(Color.ink.opacity(0.55))
+            }
+            .ignoresSafeArea(edges: .bottom)
+        )
+        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
+    }
+
+    private var groupTargets: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                targetChip(nil, "Everyone")
+                ForEach((store.jolts.filter { (chat?.joltIds ?? []).contains($0.id) }), id: \.id) { j in
+                    targetChip(j.id, j.name)
+                }
+            }
+        }
+    }
+
+    /// Effort slider: Low / Medium / High / Max. Max is S2-only.
+    private var effortBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(EffortLevel.allCases) { level in
+                    Button {
+                        if level == .max && !store.s2Active {
+                            store.lastError = "Max is S2-only. Unlock S2 in Plan with invites or credits."
+                        } else {
+                            effort = level
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if level == .max {
+                                Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold)).opacity(store.s2Active ? 0 : 0.7)
+                            }
+                            Text(level.label).font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(effort == level ? Color.white : Color.white.opacity(level == .max && !store.s2Active ? 0.32 : 0.6))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(effort == level ? AnyShapeStyle(Color.accentGradient) : AnyShapeStyle(Color.white.opacity(0.06))))
+                        .overlay(Capsule().strokeBorder(effort == level ? Color.white.opacity(0.25) : Color.white.opacity(0.08), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Effort \(level.label)")
+                    .accessibilityAddTraits(effort == level ? .isSelected : [])
+                }
+            }
+            Text("Effort \(effort.label): \(effort.blurb)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(2)
+                .padding(.horizontal, 4)
+        }
     }
 
     private func targetChip(_ id: String?, _ name: String) -> some View {
         Button(name) { target = id }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(target == id ? Color.joltsAccent : .secondary)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(target == id ? Color.white : Color.white.opacity(0.55))
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(Capsule().fill(target == id ? Color.joltsAccentSoft : Color.joltsField))
-            .overlay(Capsule().strokeBorder(target == id ? Color.joltsAccent.opacity(0.5) : Color.joltsStroke, lineWidth: 1))
+            .background(Capsule().fill(target == id ? Color.violet.opacity(0.45) : Color.white.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(target == id ? Color.violet.opacity(0.8) : Color.white.opacity(0.08), lineWidth: 1))
             .buttonStyle(.plain)
             .accessibilityAddTraits(target == id ? .isSelected : [])
     }
@@ -125,7 +196,7 @@ struct ChatView: View {
         guard canSend else { return }
         draft = ""
         let to = chat?.isGroup == true ? target : chat?.joltIds.first
-        Task { await store.send(chatId: chatId, text: text, targetJoltId: to) }
+        Task { await store.send(chatId: chatId, text: text, targetJoltId: to, effort: effort) }
     }
 }
 
@@ -136,46 +207,52 @@ struct MessageBubble: View {
 
     var body: some View {
         if isSystem {
-            Text(message.content)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 16)
-                .textSelection(.enabled)
+            HStack {
+                Spacer(minLength: 24)
+                Text(message.content)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .multilineTextAlignment(.center)
+                Spacer(minLength: 24)
+            }
+            .padding(.vertical, 2)
         } else {
             HStack(alignment: .bottom, spacing: 8) {
-                if isUser { Spacer(minLength: 44) } else { AvatarView(spec: message.fromAvatar ?? AvatarSpec(), size: 28) }
-                VStack(alignment: isUser ? .trailing : .leading, spacing: 3) {
+                if isUser { Spacer(minLength: 48) } else { AvatarView(spec: message.fromAvatar ?? AvatarSpec(), size: 28) }
+                VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                     if !isUser, let n = message.fromName {
-                        Text(n).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                        Text(n).font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 4)
                     }
-                    Text(LocalizedStringKey(message.content))
+                    Text(message.content)
                         .textSelection(.enabled)
-                        .foregroundStyle(isUser ? Color.white : Color.primary)
-                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(bubble)
-                    meta.font(.caption2).foregroundStyle(.secondary)
+                    meta.padding(.horizontal, 4)
                 }
-                if !isUser { Spacer(minLength: 44) }
+                if !isUser { Spacer(minLength: 48) }
             }
         }
     }
 
     @ViewBuilder private var bubble: some View {
         if isUser {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.joltsAccent)
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.accentGradient)
         } else {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.joltsCard)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.joltsStroke, lineWidth: 1))
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.08))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
         }
     }
 
     private var meta: some View {
         let time = message.createdAt.asDate.formatted(date: .omitted, time: .shortened)
-        let model = message.meta?["model"]?.stringValue
-        return Text([time, model.map { "answered by \($0)" }].compactMap { $0 }.joined(separator: " · "))
+        var bits: [String] = [time]
+        if let model = message.meta?["model"]?.stringValue { bits.append(model) }
+        if let effort = message.meta?["effort"]?.stringValue { bits.append("\(EffortLevel.from(effort).label) effort") }
+        return Text(bits.joined(separator: " · "))
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.white.opacity(0.35))
     }
 }
 

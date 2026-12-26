@@ -11,14 +11,11 @@ struct RootView: View {
                 ProgressView().controlSize(.large)
             } else if !store.signedIn {
                 AuthView().transition(.opacity)
-            } else if store.needsOnboarding {
-                OnboardingView().transition(.move(edge: .trailing))
             } else {
-                MainTabs()
+                MainTabs().transition(.opacity)
             }
         }
         .animation(MotionAware.spring(reduceMotion), value: store.signedIn)
-        .animation(MotionAware.spring(reduceMotion), value: store.needsOnboarding)
         .overlay(alignment: .top) { StatusBanner() }
     }
 }
@@ -26,25 +23,24 @@ struct RootView: View {
 struct StatusBanner: View {
     @EnvironmentObject private var store: AppStore
     var body: some View {
-        VStack(spacing: 6) {
-            if store.offline {
-                Label(store.outbox.isEmpty ? "Offline — showing saved chats" : "Offline — \(store.outbox.count) message(s) queued", systemImage: "wifi.slash")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .glassChrome(tint: .orange)
-            }
-            if let e = store.lastError {
-                Button { store.lastError = nil } label: {
-                    Label(e, systemImage: "exclamationmark.triangle").font(.footnote).lineLimit(3)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
+        if let e = store.lastError {
+            Button { store.lastError = nil } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(e).lineLimit(3).multilineTextAlignment(.leading)
                 }
-                .buttonStyle(.plain)
-                .glassChrome(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true, tint: .red)
-                .padding(.horizontal)
-                .accessibilityHint("Tap to dismiss")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Capsule().fill(Color(hex: "#D9485F")))
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
             }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .accessibilityHint("Tap to dismiss")
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
-        .padding(.top, 4)
     }
 }
 
@@ -54,14 +50,8 @@ struct MainTabs: View {
         TabView(selection: $store.selectedTab) {
             RosterView()
                 .tabItem { Label("Team", systemImage: "person.3.fill") }.tag(0)
-            RoutinesView()
-                .tabItem { Label("Routines", systemImage: "clock.arrow.circlepath") }.tag(1)
-            StoreView()
-                .tabItem { Label("Store", systemImage: "puzzlepiece.extension.fill") }.tag(2)
-            PlanView()
-                .tabItem { Label("S1 / S2", systemImage: "bolt.fill") }.tag(3)
             SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(4)
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(1)
         }
     }
 }

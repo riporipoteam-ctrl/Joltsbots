@@ -1,25 +1,28 @@
 import Foundation
+import SwiftUI
 
-// Mirrors web/src/lib/api.ts. Fields are optional or defaulted so a newer server
-// adding or omitting a field never breaks decoding on an older app build.
-
-enum Effort: String, Codable, CaseIterable, Identifiable {
-    case low, medium, high, max
+/// Appearance preference. Default is System, so a light phone shows the light UI and a dark
+/// phone shows the dark UI automatically.
+enum AppTheme: String, CaseIterable, Identifiable {
+    case system, light, dark
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .max: return "Max"
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
         }
     }
-    var index: Int { Effort.allCases.firstIndex(of: self) ?? 1 }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
-enum Tier: String, Codable { case s1, s2 }
-
-/// Arbitrary JSON (message meta, task args).
+/// Arbitrary JSON kept in message meta (e.g. which model answered).
 enum JSONValue: Codable, Hashable {
     case string(String), number(Double), bool(Bool), array([JSONValue]), object([String: JSONValue]), null
 
@@ -58,45 +61,33 @@ enum JSONValue: Codable, Hashable {
 struct AvatarSpec: Codable, Hashable {
     var type: String? = "character"
     var character: Int? = 0
-    var color: String? = "#7C5CFF"
+    var color: String? = "#6C4CF5"
     var accent: String? = "#38BDF8"
     var accessory: String? = "none"
     var seed: Double? = nil
-    var fileId: String? = nil
 
     static let characters = ["bloop", "mochi", "pixel", "nori", "sunny", "pip", "bean", "luna", "ziggy", "coco", "fizz", "omi"]
-    static let colors = ["#7C5CFF", "#4F8BFF", "#2ED3B7", "#FF7A59", "#FFB84D", "#FF5C8A", "#9BE564", "#B57BFF", "#38BDF8", "#F472B6", "#FACC15", "#34D399"]
+    static let colors = ["#6C4CF5", "#4F8BFF", "#2ED3B7", "#FF7A59", "#FFB84D", "#FF5C8A", "#9BE564", "#B57BFF", "#38BDF8", "#F472B6", "#FACC15", "#34D399"]
     static let accessories = ["none", "antenna", "halo", "glasses", "headphones", "crown", "sparkle", "bow"]
-}
 
-struct UserSettings: Codable, Hashable {
-    var onboarded: Bool? = false
-    var defaultEffort: Effort? = .medium
-    var notifications: Bool? = true
-    var autoApprove: [String: Bool]? = [:]
+    static func random() -> AvatarSpec {
+        AvatarSpec(
+            type: "character",
+            character: Int.random(in: 0..<characters.count),
+            color: colors.randomElement() ?? "#6C4CF5",
+            accent: colors.randomElement() ?? "#38BDF8",
+            accessory: accessories.randomElement() ?? "none",
+            seed: Double(Int.random(in: 0..<1_000_000_000))
+        )
+    }
 }
 
 struct Me: Codable, Hashable {
     var id: String
     var email: String
     var name: String
-    var isAdmin: Bool? = false
-    var s2Until: Double? = 0
-    var s2Active: Bool? = false
-    var tier: Tier? = .s1
-    var credits: Double? = 0
-    var inviteCode: String? = ""
+    var createdAt: Double? = nil
     var mainJoltId: String? = nil
-    var settings: UserSettings? = nil
-}
-
-struct JoltComputer: Codable, Hashable {
-    var state: String? = "sleeping"
-    var currentUrl: String? = ""
-    var tabs: [Tab]? = []
-    var lastActiveAt: Double? = 0
-    var sessionCount: Double? = 0
-    struct Tab: Codable, Hashable { var id: String; var url: String; var title: String }
 }
 
 struct Jolt: Codable, Hashable, Identifiable {
@@ -105,43 +96,38 @@ struct Jolt: Codable, Hashable, Identifiable {
     var role: String? = ""
     var instructions: String? = ""
     var personality: String? = ""
-    var tier: Tier? = .s1
-    var effortDefault: Effort? = .medium
     var avatar: AvatarSpec? = nil
     var isMain: Bool? = false
-    var pinned: Bool? = false
-    var color: String? = nil
-    var status: String? = "idle"
-    var statusNote: String? = ""
-    var skills: [String]? = []
-    var connectors: [String]? = []
-    var computer: JoltComputer? = nil
+    var createdAt: Double? = nil
+    var updatedAt: Double? = nil
 }
 
 struct ChatJolt: Codable, Hashable, Identifiable {
     var id: String
     var name: String
     var avatar: AvatarSpec? = nil
-    var status: String? = "idle"
     var isMain: Bool? = false
     var role: String? = ""
-    var tier: Tier? = .s1
+
+    init(jolt: Jolt) {
+        id = jolt.id
+        name = jolt.name
+        avatar = jolt.avatar
+        isMain = jolt.isMain
+        role = jolt.role
+    }
 }
 
 struct ChatSummary: Codable, Hashable, Identifiable {
     var id: String
     var kind: String
     var title: String
-    var pinned: Bool? = false
     var joltIds: [String]
     var jolts: [ChatJolt]? = []
     var preview: String? = ""
     var updatedAt: Double? = 0
-    var pendingApprovals: Int? = 0
     var isGroup: Bool { kind == "group" }
 }
-
-struct FileRef: Codable, Hashable { var id: String; var name: String; var mime: String }
 
 struct Message: Codable, Hashable, Identifiable {
     var id: String
@@ -150,202 +136,70 @@ struct Message: Codable, Hashable, Identifiable {
     var fromJoltId: String? = nil
     var fromName: String? = nil
     var fromAvatar: AvatarSpec? = nil
-    var toName: String? = nil
     var content: String
     var kind: String? = "text"
     var meta: [String: JSONValue]? = nil
-    var file: FileRef? = nil
     var createdAt: Double
-    /// Local-only: queued while offline, not yet accepted by the server.
-    var pending: Bool? = nil
 }
 
-struct TaskProgress: Codable, Hashable { var step: Int? = 0; var total: Int? = 0; var label: String? = "" }
-struct TaskActivity: Codable, Hashable { var at: Double; var text: String; var kind: String? = nil }
-
-struct TaskView: Codable, Hashable, Identifiable {
+/// A starter persona offered when you add a jolt. Defined in the app, so no server is needed.
+struct JoltTemplate: Identifiable, Hashable {
     var id: String
-    var joltId: String
-    var chatId: String? = nil
-    var title: String
-    var status: String
-    var effort: Effort? = .medium
-    var tier: Tier? = .s1
-    var progress: TaskProgress? = nil
-    var activity: [TaskActivity]? = []
-    var result: String? = nil
-    var error: String? = nil
-    var modelUsed: String? = nil
-    var fallbacks: [String]? = nil
-    var createdAt: Double
-    var endedAt: Double? = nil
-    var approvalId: String? = nil
-}
-
-struct ApprovalView: Codable, Hashable, Identifiable {
-    var id: String
-    var joltId: String
-    var joltName: String? = nil
-    var joltAvatar: AvatarSpec? = nil
-    var taskId: String? = nil
-    var kind: String
-    var title: String
-    var detail: String
-    var scopeNote: String? = nil
-    var status: String
-    var createdAt: Double
-    var expiresAt: Double
-    var result: String? = nil
-}
-
-struct RoutineRun: Codable, Hashable, Identifiable {
-    var id: String; var at: Double; var status: String
-    var model: String? = nil; var seconds: Double? = nil; var summary: String? = nil; var error: String? = nil
-}
-
-struct RoutineView: Codable, Hashable, Identifiable {
-    var id: String
-    var joltId: String
-    var joltName: String? = nil
-    var joltAvatar: AvatarSpec? = nil
-    var name: String
-    var schedule: String
-    var trigger: String
-    var prompt: String
-    var enabled: Bool
-    var lastRunAt: Double? = nil
-    var nextRunAt: Double? = nil
-    var runs: [RoutineRun]? = []
-}
-
-struct ConnectorDef: Codable, Hashable, Identifiable {
-    var id: String
-    var name: String
-    var category: String
-    var summary: String
-    var auth: String
-    var authHint: String? = nil
-    var scopes: [String]? = []
-    var actions: [String]? = []
-}
-
-struct ConnectorInstall: Codable, Hashable, Identifiable {
-    var id: String
-    var joltId: String
-    var joltName: String? = nil
-    var connectorId: String
-    var name: String
-    var status: String
-    var scopes: [String]? = []
-    var accountLabel: String? = ""
-    var auth: String
-    var authHint: String? = nil
-}
-
-struct SkillRec: Codable, Hashable, Identifiable {
-    var id: String
-    var name: String
-    var category: String
-    var summary: String
-    var permissions: [String]? = []
-    var safety: String? = ""
-    var builtin: Bool? = false
-    var installs: Double? = 0
-    struct InstalledFor: Codable, Hashable { var joltId: String; var enabled: Bool }
-    var installedFor: [InstalledFor]? = []
-}
-
-struct FileView: Codable, Hashable, Identifiable {
-    var id: String
-    var joltId: String
-    var name: String
-    var mime: String
-    var size: Double
-    var kind: String? = ""
-    var createdAt: Double
-    var published: Bool? = false
-    var url: String
-}
-
-struct TierLimits: Codable, Hashable {
-    var label: String? = ""
-    var modelName: String? = ""
-    var jolts: Int? = 0
-    var parallelTasks: Int? = 0
-    var browsers: Int? = 0
-    var routines: Int? = 0
-    var connectors: Int? = 0
-    var memoryItems: Int? = 0
-    var dailyRequests: Int? = 0
-    var allowMaxEffort: Bool? = false
-}
-
-struct EffortInfo: Codable, Hashable {
-    var label: String? = nil
-    var description: String? = nil
-    var credits: Double? = nil
-    var steps: Double? = nil
-    var thinking: String? = nil
-}
-
-struct Economy: Codable, Hashable {
-    var inviteRewardDays: Double? = 0
-    var invitesPerReward: Double? = 0
-    var creditsPerS2Day: Double? = 0
-    var dailyCreditReward: Double? = 0
-    var signupCredits: Double? = 0
-}
-
-struct TemplateInfo: Codable, Hashable, Identifiable {
-    var slug: String
     var name: String
     var role: String
     var description: String
-    var avatar: AvatarSpec? = nil
-    var badge: String? = nil
-    var id: String { slug }
-}
+    var instructions: String
+    var personality: String
+    var avatar: AvatarSpec
+    var isMain: Bool = false
 
-struct PublicConfig: Codable, Hashable {
-    var announcement: String? = ""
-    var signupsOpen: Bool? = true
-    var maintenance: Bool? = false
-    var economy: Economy? = nil
-    var limits: [String: TierLimits]? = [:]
-    var templates: [TemplateInfo]? = []
-    var browserReady: Bool? = false
-    var providersReady: [String: Bool]? = [:]
-    var effortInfo: [String: EffortInfo]? = nil
-}
+    var jolt: Jolt {
+        Jolt(id: Backend.newId(), name: name, role: role, instructions: instructions, personality: personality,
+             avatar: avatar, isMain: isMain, createdAt: Backend.nowMs(), updatedAt: Backend.nowMs())
+    }
 
-struct CreditEntry: Codable, Hashable, Identifiable { var id: String; var delta: Double; var reason: String; var balance: Double; var at: Double }
-struct InviteEntry: Codable, Hashable, Identifiable { var id: String; var status: String; var invitedName: String? = nil; var createdAt: Double; var reason: String? = nil }
+    static let chiefOfStaff = JoltTemplate(
+        id: "chief-of-staff", name: "Chief of Staff", role: "Main jolt · plans and splits work",
+        description: "Your main jolt. It takes big requests, splits them into steps and reports back as one answer.",
+        instructions: "You are the user's main jolt. Break big requests into clear steps. Plan first, then answer in one clean summary. Point out risks and what you could not verify.",
+        personality: "Calm, organised, direct.",
+        avatar: AvatarSpec(type: "character", character: 8, color: "#6C4CF5", accent: "#FACC15", accessory: "crown", seed: 7),
+        isMain: true
+    )
 
-struct InvitesResponse: Codable {
-    var inviteCode: String
-    var invites: [InviteEntry]
-    var economy: Economy?
-    var s2Until: Double?
-    var credits: Double
-    var creditHistory: [CreditEntry]
-    var inviteUrl: String
-    var dailyRewardAvailable: Bool
-}
+    static let researcher = JoltTemplate(
+        id: "researcher", name: "Researcher", role: "Finds and checks facts",
+        description: "Digs into a topic, compares sources and gives you a short, clear brief.",
+        instructions: "Research the topic the user gives you. Give a structured brief: key facts, open questions and what still needs checking. Never invent sources or links.",
+        personality: "Curious, careful, thorough.",
+        avatar: AvatarSpec(type: "character", character: 5, color: "#38BDF8", accent: "#6C4CF5", accessory: "glasses", seed: 21)
+    )
 
-struct UsageResponse: Codable {
-    var tier: Tier?
-    var limits: TierLimits?
-    var usedToday: Double?
-    var remainingToday: Double?
-    var s2Active: Bool?
-    var s2Until: Double?
-    var credits: Double?
-    var invites: Double?
-    var queueDepth: Double?
-}
+    static let inboxManager = JoltTemplate(
+        id: "inbox-manager", name: "Inbox Manager", role: "Sorts mail and drafts replies",
+        description: "Turns a messy inbox into a short list of what matters and drafts replies for you.",
+        instructions: "Read what the user pastes from their inbox. Sort it into urgent, reply-needed and ignore. Draft short replies when asked.",
+        personality: "Warm, concise, practical.",
+        avatar: AvatarSpec(type: "character", character: 2, color: "#2ED3B7", accent: "#FFB84D", accessory: "sparkle", seed: 33)
+    )
 
-struct NotificationItem: Codable, Hashable, Identifiable { var id: String; var title: String; var body: String; var kind: String; var read: Bool; var at: Double }
+    static let siteBuilder = JoltTemplate(
+        id: "site-builder", name: "Site Builder", role: "Writes pages and small web apps",
+        description: "Writes clean HTML, CSS and JavaScript for a page or a small web app.",
+        instructions: "Write complete, runnable HTML/CSS/JS in one file when you can. Keep the code short and explain how to open it.",
+        personality: "Playful, exact, fast.",
+        avatar: AvatarSpec(type: "character", character: 0, color: "#FF7A59", accent: "#38BDF8", accessory: "headphones", seed: 44)
+    )
 
-extension Double {
-    var asDate: Date { Date(timeIntervalSince1970: self / 1000) }
+    static let meetingRecap = JoltTemplate(
+        id: "meeting-recap", name: "Meeting Recap", role: "Turns notes into decisions and tasks",
+        description: "Takes raw meeting notes and gives you decisions, owners and next steps.",
+        instructions: "Summarise the notes into: decisions, action items with owners and dates, and open questions. Keep it short.",
+        personality: "Neat, neutral, reliable.",
+        avatar: AvatarSpec(type: "character", character: 9, color: "#B57BFF", accent: "#9BE564", accessory: "halo", seed: 55)
+    )
+
+    static let all: [JoltTemplate] = [chiefOfStaff, researcher, inboxManager, siteBuilder, meetingRecap]
+    /// Templates you can add; the main jolt is created automatically at sign-up.
+    static let gallery: [JoltTemplate] = all.filter { !$0.isMain }
 }

@@ -1,177 +1,168 @@
 import SwiftUI
 
+/// First screen of the app: straight to log in. No intro, no onboarding.
+/// Light by default, follows the device appearance automatically.
 struct AuthView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var mode = 0 // 0 login, 1 signup
-    @State private var email = ""
+    @State private var mode = 0 // 0 log in, 1 sign up
     @State private var name = ""
+    @State private var email = ""
     @State private var password = ""
-    @State private var invite = ""
     @State private var busy = false
     @State private var error: String?
     @State private var info: String?
-    @State private var showServer = false
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable { case name, email, password }
+
+    private var canSubmit: Bool {
+        guard !busy else { return false }
+        let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mail.contains("@"), !password.isEmpty else { return false }
+        if mode == 1 { return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && password.count >= 6 }
+        return true
+    }
 
     var body: some View {
-        NavigationStack {
+        ZStack {
+            LinearGradient(colors: [Color.joltsBG, Color.joltsAccent.opacity(0.12)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+
             ScrollView {
-                VStack(spacing: 22) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "bolt.fill").font(.system(size: 44)).foregroundStyle(.yellow)
-                            .frame(width: 84, height: 84)
-                            .glassChrome(Circle(), tint: .joltsAccent)
-                        Text("jolts").font(.largeTitle.bold())
-                        Text("AI teammates with their own browsers. Message them like coworkers.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                VStack(spacing: 24) {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                .fill(LinearGradient(colors: [Color(hex: "#7C5CFF"), Color(hex: "#4F8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 88, height: 88)
+                                .shadow(color: Color.joltsAccent.opacity(0.35), radius: 18, x: 0, y: 8)
+                            Image(systemName: "bolt.fill").font(.system(size: 40, weight: .bold)).foregroundStyle(.white)
+                        }
+                        .padding(.top, 36)
+
+                        Text("jolts").font(.system(size: 42, weight: .heavy, design: .rounded))
+                        Text("AI teammates you message like coworkers.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     }
-                    .padding(.top, 30)
 
                     Picker("", selection: $mode) {
                         Text("Log in").tag(0)
                         Text("Sign up").tag(1)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityLabel("Log in or sign up")
+                    .onChange(of: mode) { _, _ in error = nil; info = nil }
 
                     VStack(spacing: 12) {
                         if mode == 1 {
-                            TextField("Your name", text: $name).textContentType(.name)
+                            field(icon: "person.fill", placeholder: "Your name", text: $name, field: .name)
+                                .textContentType(.name)
+                                .textInputAutocapitalization(.words)
                         }
-                        TextField("Email", text: $email)
-                            .textContentType(.emailAddress).keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Password (8+ characters)", text: $password)
+                        field(icon: "envelope.fill", placeholder: "Email", text: $email, field: .email)
+                            .textContentType(.emailAddress)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        field(icon: "lock.fill", placeholder: mode == 1 ? "Password (6+ characters)" : "Password", text: $password, field: .password, secure: true)
                             .textContentType(mode == 1 ? .newPassword : .password)
-                        if mode == 1 {
-                            TextField("Invite code (optional)", text: $invite)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+
+                        if let error {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Color(hex: "#D9485F"))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 2)
+                        }
+                        if let info {
+                            Text(info).font(.footnote).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .textFieldStyle(.plain)
-                    .padding(14)
-                    .cardSurface()
-
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
-                    if let info { Text(info).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                    .padding(16)
+                    .cardSurface(radius: 24)
 
                     Button {
+                        focus = nil
                         Task { await submit() }
                     } label: {
-                        HStack { if busy { ProgressView() }; Text(mode == 0 ? "Log in" : "Create account").bold() }
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        HStack(spacing: 8) {
+                            if busy { ProgressView().tint(.white) }
+                            Text(mode == 0 ? "Log in" : "Create account")
+                        }
                     }
-                    .prominentAction()
-                    .disabled(busy || email.isEmpty || password.count < 8 || (mode == 1 && name.isEmpty))
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(!canSubmit)
 
                     if mode == 0 {
-                        Button("Forgot password?") { Task { await forgot() } }.font(.footnote).disabled(email.isEmpty)
+                        Button {
+                            Task { await forgot() }
+                        } label: {
+                            Text("Forgot password?").font(.footnote.weight(.semibold)).foregroundStyle(Color.joltsAccent)
+                        }
+                        .disabled(email.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     } else {
-                        Text("By creating an account you accept the terms and privacy policy. No card or payment is ever required.")
+                        Text("By creating an account you accept the Terms and Privacy Policy.")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
-                    if store.config?.signupsOpen == false && mode == 1 {
-                        Text("Sign-ups are currently closed on this server.").font(.footnote).foregroundStyle(.orange)
-                    }
                 }
-                .padding(20)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 460)
+                .frame(maxWidth: .infinity)
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showServer = true } label: { Image(systemName: "server.rack") }
-                        .accessibilityLabel("Server address")
-                }
-            }
-            .sheet(isPresented: $showServer) { ServerSheet().presentationDetents([.medium]) }
+            .scrollDismissesKeyboard(.interactively)
         }
+        .onTapGesture { focus = nil }
+    }
+
+    @ViewBuilder
+    private func field(icon: String, placeholder: String, text: Binding<String>, field f: Field, secure: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).frame(width: 18)
+            Group {
+                if secure {
+                    SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                        .textContentType(mode == 1 ? .newPassword : .password)
+                } else {
+                    TextField("", text: text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                }
+            }
+            .focused($focus, equals: f)
+            .submitLabel(f == .password ? .go : .next)
+            .onSubmit {
+                if f == .password { focus = nil; Task { await submit() } }
+                else { focus = mode == 1 && f == .name ? .email : .password }
+            }
+        }
+        .fieldStyle(focused: focus == f)
     }
 
     private func submit() async {
-        busy = true; error = nil; defer { busy = false }
+        guard !busy else { return }
+        busy = true; error = nil; info = nil
+        defer { busy = false }
+        let mail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         do {
-            if mode == 0 { try await store.signIn(email: email, password: password) }
-            else { try await store.signUp(email: email, name: name, password: password, invite: invite) }
-        } catch { self.error = error.localizedDescription }
+            if mode == 0 { try await store.signIn(email: mail, password: password) }
+            else { try await store.signUp(email: mail, name: name.trimmingCharacters(in: .whitespacesAndNewlines), password: password) }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func forgot() async {
-        do { _ = try await store.api.forgot(email: email); info = "If that email has an account, reset instructions are on their way." }
-        catch { self.error = error.localizedDescription }
-    }
-}
-
-struct ServerSheet: View {
-    @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("https://…", text: $text).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("Server") } footer: {
-                    Text("The jolts backend this app talks to. Default: \(APIClient.defaultBaseURL)")
-                }
-                Button("Reset to default") { text = APIClient.defaultBaseURL }
-            }
-            .navigationTitle("Server").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { store.setBaseURL(text); dismiss() } }
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-            .onAppear { text = store.baseURLString }
+        error = nil; info = nil
+        let mail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard mail.contains("@") else { error = "Type your email above first."; return }
+        busy = true; defer { busy = false }
+        do {
+            try await store.backend.sendPasswordReset(email: mail)
+            info = "If that email has an account, a reset link is on its way."
+        } catch {
+            self.error = error.localizedDescription
         }
-    }
-}
-
-struct OnboardingView: View {
-    @EnvironmentObject private var store: AppStore
-    @State private var picks: [String] = ["researcher"]
-    @State private var busy = false
-
-    private var templates: [TemplateInfo] { (store.config?.templates ?? []).filter { $0.slug != "chief-of-staff" } }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Your main jolt — Chief of Staff — is created for you. It splits big tasks, commands the team, and reports back.")
-                        .foregroundStyle(.secondary)
-                    Text("Pick one or two specialists").font(.headline)
-                    ForEach(templates) { t in
-                        Button { toggle(t.slug) } label: {
-                            HStack(spacing: 12) {
-                                AvatarView(spec: t.avatar, size: 48)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(t.name).font(.headline)
-                                    Text(t.description).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                                Spacer()
-                                Image(systemName: picks.contains(t.slug) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(picks.contains(t.slug) ? Color.joltsAccent : .secondary)
-                            }
-                            .padding(12).cardSurface()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(picks.contains(t.slug) ? .isSelected : [])
-                    }
-                    if templates.isEmpty { Text("Loading templates…").foregroundStyle(.secondary) }
-                }
-                .padding()
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    Task { busy = true; await store.completeOnboarding(picks.first ?? "researcher", picks.dropFirst().first); busy = false }
-                } label: {
-                    Text(busy ? "Creating your team…" : "Create my team").bold().frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .prominentAction().disabled(busy || picks.isEmpty).padding()
-            }
-            .navigationTitle("Welcome")
-            .task { if store.config == nil { await store.loadConfig() } }
-        }
-    }
-
-    private func toggle(_ slug: String) {
-        if let i = picks.firstIndex(of: slug) { picks.remove(at: i) }
-        else { picks.append(slug); if picks.count > 2 { picks.removeFirst() } }
     }
 }

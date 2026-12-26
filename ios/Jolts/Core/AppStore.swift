@@ -1,297 +1,274 @@
 import Foundation
 import SwiftUI
-import UserNotifications
-
-/// Outgoing message saved while offline; sent in order on reconnect.
-struct QueuedMessage: Codable, Hashable, Identifiable {
-    var id: String
-    var chatId: String
-    var content: String
-    var effort: Effort
-    var joltId: String?
-    var createdAt: Double
-}
-
-/// What survives app restarts and offline use, per account.
-struct OfflineSnapshot: Codable {
-    var me: Me?
-    var config: PublicConfig?
-    var jolts: [Jolt] = []
-    var chats: [ChatSummary] = []
-    var messages: [String: [Message]] = [:]
-    var tasks: [String: [TaskView]] = [:]
-    var approvals: [ApprovalView] = []
-    var outbox: [QueuedMessage] = []
-    var seenNotificationIds: [String] = []
-}
-
-enum DiskCache {
-    private static var dir: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("jolts", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base
-    }
-    private static func file(_ key: String) -> URL { dir.appendingPathComponent("cache-\(key).json") }
-    static func load(_ key: String) -> OfflineSnapshot? {
-        guard let d = try? Data(contentsOf: file(key)) else { return nil }
-        return try? JSONDecoder().decode(OfflineSnapshot.self, from: d)
-    }
-    static func save(_ snap: OfflineSnapshot, key: String) {
-        guard let d = try? JSONEncoder().encode(snap) else { return }
-        try? d.write(to: file(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    }
-    static func clear(_ key: String) { try? FileManager.default.removeItem(at: file(key)) }
-}
+import FirebaseAuth
 
 @MainActor
 final class AppStore: ObservableObject {
-    let api = APIClient()
+    let backend = Backend()
 
     @Published var me: Me?
-    @Published var config: PublicConfig?
     @Published var jolts: [Jolt] = []
     @Published var chats: [ChatSummary] = []
     @Published var messages: [String: [Message]] = [:]
-    @Published var tasks: [String: [TaskView]] = [:]
-    @Published var approvals: [ApprovalView] = []
-    @Published var outbox: [QueuedMessage] = []
-    @Published var offline = false
-    @Published var lastError: String?
+    @Published var typing: [String: Set<String>] = [:]
     @Published var booted = false
-    @Published var baseURLString: String = UserDefaults.standard.string(forKey: APIClient.baseURLKey) ?? APIClient.defaultBaseURL
+    @Published var lastError: String?
+    @Published var selectedTab = 0
+    @Published var hasGeminiKey = !(Keychain.get(AppStore.geminiKeyName) ?? "").isEmpty
 
-    // Debug-only deep links used by CI screenshots.
-    @Published var selectedTab: Int = 0
-    @Published var autoOpenChatId: String?
-    @Published var autoOpenJoltId: String?
-    @Published var autoOpenComputer = false
+    static let geminiKeyName = "gemini"
 
-    private var seenNotificationIds: Set<String> = []
-    private var pollTask: Task<Void, Never>?
+    var signedIn: Bool { me != nil }
 
-    var signedIn: Bool { me != nil && api.token != nil }
-    var needsOnboarding: Bool { signedIn && me?.settings?.onboarded == false }
-    var tier: Tier { me?.tier ?? .s1 }
-    var limits: TierLimits? { config?.limits?[tier.rawValue] }
-    var pendingApprovals: [ApprovalView] { approvals.filter { $0.status == "pending" } }
-    private var cacheKey: String { me?.id ?? "anon" }
+    func jolt(_ id: String?) -> Jolt? {
+        guard let id else { return nil }
+        return jolts.first { $0.id == id }
+    }
 
-    func jolt(_ id: String?) -> Jolt? { jolts.first { $0.id == id } }
+    func chat(_ id: String) -> ChatSummary? { chats.first { $0.id == id } }
 
-    // MARK: lifecycle
+    // MARK: - lifecycle
 
     func boot() async {
-        api.token = Keychain.get()
-        if api.token != nil, let lastUser = UserDefaults.standard.string(forKey: "jolts.lastUser"), let snap = DiskCache.load(lastUser) {
-            apply(snapshot: snap)
+        if let user = Auth.auth().currentUser {
+            do {
+                let name = user.displayName?.isEmpty == false ? user.displayName! : String((user.email ?? "You").split(separator: "@").first ?? "You")
+                me = try await backend.ensureProfile(uid: user.uid, email: user.email ?? "", name: name)
+                await refreshAll()
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
         booted = true
-        await loadConfig()
-        if api.token != nil { await refreshAll() }
-        startPolling()
-    }
-
-    func setBaseURL(_ s: String) {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let u = URL(string: trimmed), u.scheme == "https" || u.scheme == "http" else {
-            lastError = "Enter a full URL starting with https://"
-            return
-        }
-        UserDefaults.standard.set(trimmed, forKey: APIClient.baseURLKey)
-        baseURLString = trimmed
-        Task { await loadConfig() }
-    }
-
-    func loadConfig() async {
-        do { config = try await api.config(); offline = false }
-        catch let e as APIError where e.isOffline { offline = true }
-        catch { lastError = error.localizedDescription }
     }
 
     func signIn(email: String, password: String) async throws {
-        let r = try await api.login(email: email, password: password)
-        await adopt(r)
-    }
-
-    func signUp(email: String, name: String, password: String, invite: String?) async throws {
-        let r = try await api.signup(email: email, name: name, password: password, inviteCode: invite?.isEmpty == true ? nil : invite)
-        await adopt(r)
-    }
-
-    func adoptToken(_ token: String) async {
-        api.token = token
-        Keychain.set(token)
+        me = try await backend.signIn(email: email, password: password)
         await refreshAll()
     }
 
-    private func adopt(_ r: AuthResponse) async {
-        api.token = r.token
-        Keychain.set(r.token)
-        me = r.user
-        UserDefaults.standard.set(r.user.id, forKey: "jolts.lastUser")
-        if let snap = DiskCache.load(r.user.id) { apply(snapshot: snap) }
+    func signUp(email: String, name: String, password: String) async throws {
+        me = try await backend.signUp(email: email, name: name, password: password)
         await refreshAll()
-        await requestNotificationPermission()
     }
 
-    func signOut() async {
-        await api.logout()
-        Keychain.set(nil)
-        api.token = nil
-        me = nil; jolts = []; chats = []; messages = [:]; tasks = [:]; approvals = []; outbox = []
+    func signOut() {
+        backend.signOut()
+        me = nil
+        jolts = []
+        chats = []
+        messages = [:]
+        typing = [:]
+        lastError = nil
+        selectedTab = 0
     }
 
-    func completeOnboarding(_ slug: String, _ second: String?) async {
-        do { _ = try await api.completeOnboarding(slug, second); await refreshAll() }
-        catch { lastError = error.localizedDescription }
-    }
-
-    // MARK: sync
+    // MARK: - sync
 
     func refreshAll() async {
-        guard api.token != nil else { return }
+        guard let me else { return }
         do {
-            let m = try await api.me()
-            me = m.user
-            UserDefaults.standard.set(m.user.id, forKey: "jolts.lastUser")
-            async let j = api.jolts()
-            async let c = api.chats()
-            async let a = api.approvals(all: true)
-            jolts = try await j.jolts
-            chats = try await c.chats
-            approvals = try await a.approvals
-            offline = false
-            await flushOutbox()
-            await checkNotifications()
-            persist()
-        } catch let e as APIError {
-            if e.isOffline { offline = true }
-            else if e.status == 401 { await signOut() }
-            else { lastError = e.message }
-        } catch { lastError = error.localizedDescription }
-    }
-
-    func loadMessages(_ chatId: String) async {
-        do {
-            let r = try await api.messages(chatId)
-            let queued = outbox.filter { $0.chatId == chatId }.map(localMessage)
-            messages[chatId] = r.messages + queued
-            tasks[chatId] = r.tasks
-            if let i = chats.firstIndex(where: { $0.id == chatId }) { chats[i] = r.chat }
-            offline = false
-            persist()
-        } catch let e as APIError where e.isOffline {
-            offline = true
-        } catch { lastError = error.localizedDescription }
-    }
-
-    func send(chatId: String, content: String, effort: Effort, joltId: String?) async {
-        let q = QueuedMessage(id: "local-\(UUID().uuidString)", chatId: chatId, content: content, effort: effort, joltId: joltId, createdAt: Date().timeIntervalSince1970 * 1000)
-        messages[chatId, default: []].append(localMessage(q))
-        do {
-            let r = try await api.send(chatId, content: content, effort: effort, joltId: joltId)
-            messages[chatId]?.removeAll { $0.id == q.id }
-            messages[chatId, default: []].append(r.message)
-            if let err = r.error { lastError = err }
-            await loadMessages(chatId)
-        } catch let e as APIError where e.isOffline {
-            offline = true
-            outbox.append(q)
-            persist()
+            let fetchedJolts = try await backend.jolts(uid: me.id)
+            jolts = fetchedJolts.sorted { ($0.isMain ?? false) != ($1.isMain ?? false) ? ($0.isMain ?? false) : ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
+            let fetchedChats = try await backend.chats(uid: me.id)
+            chats = fetchedChats.map { c in
+                var c = c
+                let members = c.joltIds.compactMap { id in fetchedJolts.first { $0.id == id } }
+                c.jolts = members.map(ChatJolt.init(jolt:))
+                if !c.isGroup, let first = members.first { c.title = first.name }
+                if c.isGroup, !members.isEmpty {
+                    c.title = "Group · \(members.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }.joined(separator: ", "))"
+                }
+                return c
+            }.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
         } catch {
-            messages[chatId]?.removeAll { $0.id == q.id }
             lastError = error.localizedDescription
         }
     }
 
-    private func localMessage(_ q: QueuedMessage) -> Message {
-        Message(id: q.id, chatId: q.chatId, fromType: "user", content: q.content, kind: "text", meta: ["effort": .string(q.effort.rawValue)], createdAt: q.createdAt, pending: true)
-    }
-
-    func flushOutbox() async {
-        while let q = outbox.first {
-            do {
-                _ = try await api.send(q.chatId, content: q.content, effort: q.effort, joltId: q.joltId)
-                outbox.removeFirst()
-                messages[q.chatId]?.removeAll { $0.id == q.id }
-            } catch let e as APIError where e.isOffline {
-                offline = true
-                return
-            } catch {
-                // Server refused it (e.g. quota). Drop it and say why rather than retrying forever.
-                outbox.removeFirst()
-                messages[q.chatId]?.removeAll { $0.id == q.id }
-                lastError = "A queued message wasn't sent: \(error.localizedDescription)"
-            }
-        }
-        persist()
-    }
-
-    func decide(_ approval: ApprovalView, _ decision: String) async {
+    func loadMessages(_ chatId: String) async {
+        guard let me else { return }
         do {
-            let r = try await api.decide(approval.id, decision)
-            if let i = approvals.firstIndex(where: { $0.id == approval.id }) { approvals[i] = r.approval }
+            let list = try await backend.messages(uid: me.id, chatId: chatId)
+            // Keep optimistic local messages that the database has not returned yet.
+            let known = Set(list.map(\.id))
+            let pending = (messages[chatId] ?? []).filter { !known.contains($0.id) }
+            messages[chatId] = (list + pending).sorted { $0.createdAt < $1.createdAt }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - jolts
+
+    func addJolt(_ template: JoltTemplate) async {
+        guard let me else { return }
+        do {
+            let j = try await backend.createJolt(uid: me.id, template: template)
+            _ = try await backend.createChat(uid: me.id, kind: "dm", jolts: [j])
             await refreshAll()
         } catch { lastError = error.localizedDescription }
     }
 
-    func openChat(with joltIds: [String], group: Bool) async -> ChatSummary? {
-        if !group, let existing = chats.first(where: { !$0.isGroup && $0.joltIds == joltIds }) { return existing }
+    func saveJolt(_ jolt: Jolt) async {
+        guard let me else { return }
         do {
-            let r = try await api.createChat(kind: group ? "group" : "dm", joltIds: joltIds)
+            try await backend.updateJolt(uid: me.id, jolt)
             await refreshAll()
-            return r.chat
+        } catch { lastError = error.localizedDescription }
+    }
+
+    func deleteJolt(_ jolt: Jolt) async {
+        guard let me else { return }
+        do {
+            try await backend.deleteJolt(uid: me.id, id: jolt.id)
+            await refreshAll()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    // MARK: - chats
+
+    func openDM(with jolt: Jolt) async -> ChatSummary? {
+        guard let me else { return nil }
+        if let existing = chats.first(where: { !$0.isGroup && $0.joltIds == [jolt.id] }) { return existing }
+        do {
+            let chat = try await backend.createChat(uid: me.id, kind: "dm", jolts: [jolt])
+            await refreshAll()
+            return chat
         } catch { lastError = error.localizedDescription; return nil }
     }
 
-    func persist() {
+    func createGroup(with joltIds: [String]) async -> ChatSummary? {
+        guard let me else { return nil }
+        let members = joltIds.compactMap { id in jolts.first { $0.id == id } }
+        guard !members.isEmpty else { return nil }
+        do {
+            let chat = try await backend.createChat(uid: me.id, kind: "group", jolts: members)
+            await refreshAll()
+            return chat
+        } catch { lastError = error.localizedDescription; return nil }
+    }
+
+    func deleteChat(_ chat: ChatSummary) async {
         guard let me else { return }
-        var snap = OfflineSnapshot()
-        snap.me = me; snap.config = config; snap.jolts = jolts; snap.chats = chats
-        snap.messages = messages.mapValues { Array($0.filter { $0.pending != true }.suffix(200)) }
-        snap.tasks = tasks; snap.approvals = approvals; snap.outbox = outbox
-        snap.seenNotificationIds = Array(seenNotificationIds.suffix(300))
-        DiskCache.save(snap, key: me.id)
+        do {
+            try await backend.deleteChat(uid: me.id, chatId: chat.id)
+            messages[chat.id] = nil
+            await refreshAll()
+        } catch { lastError = error.localizedDescription }
     }
 
-    private func apply(snapshot s: OfflineSnapshot) {
-        me = s.me; config = s.config ?? config; jolts = s.jolts; chats = s.chats; messages = s.messages
-        tasks = s.tasks; approvals = s.approvals; outbox = s.outbox
-        seenNotificationIds = Set(s.seenNotificationIds)
-        for q in outbox { messages[q.chatId, default: []].append(localMessage(q)) }
+    // MARK: - sending and AI replies
+
+    func send(chatId: String, text: String, targetJoltId: String?) async {
+        guard let me else { return }
+        let chat = self.chat(chatId)
+        let userMessage = Message(id: Backend.newId(), chatId: chatId, fromType: "user", content: text, kind: "text", createdAt: Backend.nowMs())
+        messages[chatId, default: []].append(userMessage)
+
+        do {
+            try await backend.appendMessage(uid: me.id, userMessage)
+            await touchChat(chatId: chatId, preview: text)
+        } catch {
+            messages[chatId]?.removeAll { $0.id == userMessage.id }
+            lastError = error.localizedDescription
+            return
+        }
+
+        let targets: [Jolt]
+        if chat?.isGroup == true {
+            if let targetJoltId, let j = jolt(targetJoltId) { targets = [j] }
+            else { targets = (chat?.joltIds ?? []).compactMap { jolt($0) } }
+        } else {
+            targets = (chat?.joltIds ?? []).compactMap { jolt($0) }
+        }
+        guard !targets.isEmpty else { return }
+
+        if (Keychain.get(Self.geminiKeyName) ?? "").isEmpty {
+            await appendSystem(chatId: chatId, text: "Add your free Gemini API key in Settings to get replies from \(targets.map(\.name).joined(separator: ", ")).")
+            return
+        }
+
+        for j in targets {
+            typing[chatId, default: []].insert(j.id)
+            await generateReply(chatId: chatId, jolt: j)
+            typing[chatId]?.remove(j.id)
+        }
     }
 
-    // MARK: polling + local notifications
-    // Remote push needs a paid Apple Developer account, so the app polls while open
-    // (and in iOS background refresh windows) and raises local notifications.
+    private func generateReply(chatId: String, jolt: Jolt) async {
+        guard let me else { return }
+        guard let key = Keychain.get(Self.geminiKeyName), !key.isEmpty else { return }
+        do {
+            let history = Array((messages[chatId] ?? []).filter { $0.fromType != "system" }.suffix(20))
+            let contents = Self.geminiContents(history)
+            let result = try await GeminiClient(apiKey: key).reply(system: systemPrompt(for: jolt), contents: contents)
+            let reply = Message(
+                id: Backend.newId(), chatId: chatId, fromType: "jolt", fromJoltId: jolt.id, fromName: jolt.name,
+                fromAvatar: jolt.avatar, content: result.text, kind: "text",
+                meta: ["model": .string(result.model)], createdAt: Backend.nowMs()
+            )
+            messages[chatId, default: []].append(reply)
+            try await backend.appendMessage(uid: me.id, reply)
+            await touchChat(chatId: chatId, preview: result.text)
+        } catch {
+            await appendSystem(chatId: chatId, text: "\(jolt.name) couldn't reply: \(error.localizedDescription)")
+        }
+    }
 
-    func startPolling() {
-        pollTask?.cancel()
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                guard let self, self.signedIn else { continue }
-                await self.refreshAll()
+    private func touchChat(chatId: String, preview: String) async {
+        guard let me else { return }
+        guard var c = chats.first(where: { $0.id == chatId }) else { return }
+        c.preview = String(preview.prefix(140))
+        c.updatedAt = Backend.nowMs()
+        if let i = chats.firstIndex(where: { $0.id == chatId }) { chats[i] = c }
+        try? await backend.updateChat(uid: me.id, c)
+    }
+
+    private func appendSystem(chatId: String, text: String) async {
+        guard let me else { return }
+        let msg = Message(id: Backend.newId(), chatId: chatId, fromType: "system", content: text, kind: "system", createdAt: Backend.nowMs())
+        messages[chatId, default: []].append(msg)
+        try? await backend.appendMessage(uid: me.id, msg)
+    }
+
+    private func systemPrompt(for jolt: Jolt) -> String {
+        var parts = ["You are \(jolt.name), an AI teammate (a \"jolt\") in the jolts app."]
+        if let role = jolt.role, !role.isEmpty { parts.append("Your role: \(role).") }
+        if let personality = jolt.personality, !personality.isEmpty { parts.append("Personality: \(personality)") }
+        if let instructions = jolt.instructions, !instructions.isEmpty { parts.append("Instructions:\n\(instructions)") }
+        parts.append("Reply as \(jolt.name) in clean plain text. Be useful and direct. You have no internet access, no browser and no tools; if a request needs those, say so plainly.")
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Turns the chat history into Gemini `contents`. Older messages stay as context only.
+    private static func geminiContents(_ history: [Message]) -> [[String: Any]] {
+        var contents: [[String: Any]] = []
+        for m in history {
+            let role = m.fromType == "user" ? "user" : "model"
+            var text = m.content
+            if m.fromType == "jolt", let name = m.fromName, !name.isEmpty {
+                text = "[\(name)] \(text)"
+            }
+            // Gemini wants alternating turns; merge same-role neighbours.
+            if let last = contents.last, (last["role"] as? String) == role,
+               var parts = last["parts"] as? [[String: Any]] {
+                parts.append(["text": text])
+                contents[contents.count - 1]["parts"] = parts
+            } else {
+                contents.append(["role": role, "parts": [["text": text]]])
             }
         }
+        while let first = contents.first, (first["role"] as? String) != "user" { contents.removeFirst() }
+        if contents.isEmpty { contents.append(["role": "user", "parts": [["text": "Say hi."]]]) }
+        return contents
     }
 
-    func requestNotificationPermission() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-    }
+    // MARK: - Gemini key
 
-    func checkNotifications() async {
-        guard let list = try? await api.notifications().notifications else { return }
-        let firstRun = seenNotificationIds.isEmpty
-        for n in list where !n.read && !seenNotificationIds.contains(n.id) {
-            seenNotificationIds.insert(n.id)
-            if firstRun { continue } // don't flood on first launch
-            let content = UNMutableNotificationContent()
-            content.title = n.title
-            content.body = n.body
-            content.sound = .default
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: n.id, content: content, trigger: nil))
-        }
-        for n in list { seenNotificationIds.insert(n.id) }
+    func saveGeminiKey(_ raw: String) {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        Keychain.set(key.isEmpty ? nil : key, Self.geminiKeyName)
+        hasGeminiKey = !key.isEmpty
     }
 }

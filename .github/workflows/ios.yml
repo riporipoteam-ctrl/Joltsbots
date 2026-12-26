@@ -1,0 +1,185 @@
+name: iOS
+
+on:
+  push:
+    branches: [main, ios]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    name: Build unsigned .ipa + simulator screenshots
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode with the iOS 26 SDK
+        id: xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          chosen=""
+          for x in $(ls -d /Applications/Xcode*.app | sort -rV); do
+            if DEVELOPER_DIR="$x/Contents/Developer" xcodebuild -showsdks 2>/dev/null | grep -Eq 'iphoneos(2[6-9]|[3-9][0-9])'; then chosen="$x"; break; fi
+          done
+          if [ -z "$chosen" ]; then
+            echo "::warning::No Xcode with the iOS 26 SDK on this runner; building with the newest available (Liquid Glass falls back to materials)."
+            chosen=$(ls -d /Applications/Xcode*.app | sort -rV | head -1)
+          fi
+          sudo xcode-select -s "$chosen/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator'
+          echo "path=$chosen" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Archive (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Jolts.xcodeproj -scheme Jolts -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/jolts.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee build-archive.log | grep -E 'error:|warning: .*deprecated|ARCHIVE (SUCCEEDED|FAILED)' || true
+          test -d build/jolts.xcarchive/Products/Applications/jolts.app
+
+      - name: Package jolts.ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -rf out && mkdir -p out/Payload
+          cp -R build/jolts.xcarchive/Products/Applications/jolts.app out/Payload/
+          (cd out && zip -qry jolts.ipa Payload && rm -rf Payload)
+          ls -la out
+          shasum -a 256 out/jolts.ipa | tee out/jolts.ipa.sha256
+
+      # ---- Simulator run against a real local jolts server (no model keys: chat replies will fail honestly) ----
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Start local jolts server
+        working-directory: server
+        run: |
+          npm install --omit=dev --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/jolts-data"
+          PORT=8787 DATA_DIR="$RUNNER_TEMP/jolts-data" nohup node src/index.ts > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8787/api/health
+
+      - name: Seed a test account
+        id: seed
+        run: |
+          set -euo pipefail
+          B=http://127.0.0.1:8787
+          TOKEN=$(curl -sf -X POST $B/api/auth/signup -H 'content-type: application/json' \
+            -d '{"email":"ci-ios@example.com","name":"Casey","password":"ci-password-123","acceptTerms":true}' | jq -r .token)
+          echo "::add-mask::$TOKEN"
+          H="authorization: Bearer $TOKEN"
+          curl -sf -X POST $B/api/onboarding/complete -H "$H" -H 'content-type: application/json' -d '{"specialistSlug":"researcher","secondSpecialistSlug":"inbox-manager"}' > /dev/null
+          IDS=$(curl -sf $B/api/jolts -H "$H" | jq -c '[.jolts[].id]')
+          MAIN=$(curl -sf $B/api/jolts -H "$H" | jq -r '.mainJoltId')
+          SPEC=$(curl -sf $B/api/jolts -H "$H" | jq -r '[.jolts[] | select(.isMain|not)][0].id')
+          curl -sf -X POST $B/api/chats -H "$H" -H 'content-type: application/json' -d "{\"kind\":\"dm\",\"joltIds\":[\"$SPEC\"]}" > /dev/null || true
+          curl -sf -X POST $B/api/chats -H "$H" -H 'content-type: application/json' -d "{\"kind\":\"group\",\"joltIds\":$IDS}" > /dev/null || true
+          DM=$(curl -sf $B/api/chats -H "$H" | jq -r '[.chats[] | select(.kind=="dm")][0].id')
+          curl -s -X POST $B/api/chats/$DM/messages -H "$H" -H 'content-type: application/json' -d '{"content":"Find three good articles on agent safety and summarise them.","effort":"medium"}' > /dev/null || true
+          curl -s -X POST $B/api/routines -H "$H" -H 'content-type: application/json' -d "{\"joltId\":\"$SPEC\",\"name\":\"Morning brief\",\"schedule\":\"daily_08:00\",\"trigger\":\"manual\",\"prompt\":\"Summarise overnight news in my field.\"}" > /dev/null || true
+          P=$(curl -s -X POST $B/api/projects -H "$H" -H 'content-type: application/json' -d "{\"name\":\"Launch page\",\"joltId\":\"$MAIN\"}" | jq -r '.project.id // empty')
+          [ -n "$P" ] && curl -s -X POST $B/api/projects/$P/publish -H "$H" > /dev/null || true
+          curl -s -X POST $B/api/credits/daily -H "$H" > /dev/null || true
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Build for simulator, run, and capture screenshots
+        working-directory: ios
+        env:
+          TOKEN: ${{ steps.seed.outputs.token }}
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys,re
+          d=json.load(sys.stdin)["devices"]
+          best=None
+          for rt,devs in d.items():
+              m=re.search(r"iOS-(\d+)-(\d+)",rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x["name"].startswith("iPhone") and (best is None or v>best[0] or (v==best[0] and "Pro" in x["name"] and "Max" not in x["name"])):
+                      best=(v,x["udid"],x["name"])
+          print(best[1]); print(best, file=sys.stderr)')
+          echo "Simulator: $UDID"
+          set -o pipefail
+          xcodebuild -project Jolts.xcodeproj -scheme Jolts -configuration Debug \
+            -sdk iphonesimulator -destination "id=$UDID" -derivedDataPath build/sim build \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            | tee build-sim.log | grep -E 'error:|BUILD (SUCCEEDED|FAILED)' || true
+          APP=build/sim/Build/Products/Debug-iphonesimulator/jolts.app
+          test -d "$APP"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 || true
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p out/screenshots
+          shot() {
+            name=$1; shift
+            xcrun simctl terminate "$UDID" app.jolts.ios >/dev/null 2>&1 || true
+            xcrun simctl launch "$UDID" app.jolts.ios -serverURL http://127.0.0.1:8787 "$@"
+            sleep 9
+            xcrun simctl io "$UDID" screenshot "out/screenshots/$name.png"
+          }
+          shot 01-login -signedOut 1
+          shot 02-roster -authToken "$TOKEN" -tab 0
+          shot 03-chat -authToken "$TOKEN" -tab 0 -openChat dm
+          shot 04-group-chat -authToken "$TOKEN" -tab 0 -openChat group
+          shot 05-jolt-computer -authToken "$TOKEN" -tab 0 -openJolt specialist -computer 1
+          shot 06-routines -authToken "$TOKEN" -tab 1
+          shot 07-store -authToken "$TOKEN" -tab 2
+          shot 08-s1-s2-credits -authToken "$TOKEN" -tab 3
+          shot 09-settings -authToken "$TOKEN" -tab 4
+          ls -la out/screenshots
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p ios/out/logs
+          cp ios/build-*.log ios/out/logs/ 2>/dev/null || true
+          cp "$RUNNER_TEMP/server.log" ios/out/logs/ 2>/dev/null || true
+          grep -h -E 'error:' ios/build-*.log | head -50 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jolts-ios
+          path: ios/out
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view ios-v1.0.0 >/dev/null 2>&1; then
+            gh release upload ios-v1.0.0 ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --clobber
+          else
+            gh release create ios-v1.0.0 ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --target "$GITHUB_SHA" \
+              --title "jolts iOS 1.0.0 (unsigned)" \
+              --notes "Unsigned .ipa built by GitHub Actions. Sideload it with AltStore/SideStore (free Apple ID, re-sign every 7 days) or TrollStore where supported. See ios/README.md."
+          fi

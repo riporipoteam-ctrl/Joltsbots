@@ -1,0 +1,5 @@
+Jolts.xcodeproj/
+build/
+out/
+*.log
+DerivedData/

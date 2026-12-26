@@ -69,10 +69,13 @@ final class AppStore: ObservableObject {
         guard let me else { return }
         do {
             let fetchedJolts = try await backend.jolts(uid: me.id)
-            jolts = fetchedJolts.sorted { ($0.isMain ?? false) != ($1.isMain ?? false) ? ($0.isMain ?? false) : ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
+            jolts = fetchedJolts.sorted { a, b in
+                if (a.isMain ?? false) != (b.isMain ?? false) { return a.isMain ?? false }
+                return (a.createdAt ?? 0) < (b.createdAt ?? 0)
+            }
             let fetchedChats = try await backend.chats(uid: me.id)
-            chats = fetchedChats.map { c in
-                var c = c
+            chats = fetchedChats.map { raw -> ChatSummary in
+                var c = raw
                 let members = c.joltIds.compactMap { id in fetchedJolts.first { $0.id == id } }
                 c.jolts = members.map(ChatJolt.init(jolt:))
                 if !c.isGroup, let first = members.first { c.title = first.name }

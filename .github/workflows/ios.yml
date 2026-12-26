@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -113,6 +114,19 @@ jobs:
           mkdir -p ios/out/logs
           cp ios/build-*.log ios/out/logs/ 2>/dev/null || true
           grep -h -E 'error:' ios/build-*.log | head -50 || true
+
+      - name: Report build errors on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "iOS build failed. Error lines:"
+            echo '```'
+            grep -h -E 'error:|fatal error|Unable to|The following build commands failed|Failed to resolve|because no versions' ios/build-*.log 2>/dev/null | sort -u | head -60 || true
+            echo '```'
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file "$RUNNER_TEMP/comment.md"
 
       - uses: actions/upload-artifact@v4
         if: always()

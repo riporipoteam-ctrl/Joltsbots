@@ -43,7 +43,7 @@ struct GlassChrome<S: Shape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if reduceTransparency {
-            content.background(shape.fill(Color.joltsCard)).overlay(shape.strokeBorder(Color.joltsStroke))
+            content.background(shape.fill(Color.joltsCard)).overlay(shape.stroke(Color.joltsStroke, lineWidth: 1))
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
@@ -68,7 +68,7 @@ struct GlassChrome<S: Shape>: ViewModifier {
     #endif
 
     private func fallback(_ content: Content) -> some View {
-        content.background(.ultraThinMaterial, in: shape).overlay(shape.strokeBorder(Color.joltsStroke))
+        content.background(.ultraThinMaterial, in: shape).overlay(shape.stroke(Color.joltsStroke, lineWidth: 1))
     }
 }
 

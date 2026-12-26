@@ -53,7 +53,12 @@ final class Backend {
 
     private func list<T: Decodable>(_ path: String, as type: T.Type) async throws -> [T] {
         let snap = try await root.child(path).getData()
-        return snap.children.allObjects.compactMap { ($0 as? DataSnapshot).flatMap { decode(type, $0.value) } }
+        var out: [T] = []
+        for child in snap.children {
+            guard let child = child as? DataSnapshot, let value = child.value, let item = decode(type, value) else { continue }
+            out.append(item)
+        }
+        return out
     }
 
     // MARK: - auth

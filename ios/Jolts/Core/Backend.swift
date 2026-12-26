@@ -236,7 +236,7 @@ final class Backend {
         let chat = ChatSummary(
             id: Backend.newId(),
             kind: kind,
-            title: kind == "dm" ? (jolts.first?.name ?? "Chat") : "Group \u00b7 \(jolts.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }.joined(separator: ", "))",
+            title: kind == "dm" ? (jolts.first?.name ?? "Chat") : "Group · \(jolts.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }.joined(separator: ", "))",
             joltIds: jolts.map(\.id),
             jolts: jolts.map(ChatJolt.init(jolt:)),
             preview: "",

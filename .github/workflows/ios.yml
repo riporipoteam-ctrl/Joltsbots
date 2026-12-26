@@ -79,10 +79,44 @@ jobs:
           set -euo pipefail
           rm -rf out && mkdir -p out/Payload
           cp -R build/jolts.xcarchive/Products/Applications/jolts.app out/Payload/
-          # Ad-hoc sign so sideload signers (Scarlet, ESign, AltStore) accept the bundle
-          find out/Payload/jolts.app -name '*.dylib' -o -name '*.framework' | while read f; do codesign --force --sign - --timestamp=none "$f"; done
-          codesign --force --sign - --timestamp=none --generate-entitlement-der out/Payload/jolts.app
-          codesign -dv out/Payload/jolts.app 2>&1 | head -5
+          # iOS 15+ quits an app on launch when its code directory is older than
+          # 0x20500 (no DER entitlements). An empty ad-hoc signature stays at
+          # 0x20400, which is why the icon bounced and the app closed. Signing
+          # with a real entitlements file is what makes codesign emit 0x20500.
+          # AltStore and SideStore replace $(AppIdentifierPrefix) when they re-sign.
+          codesign --force --sign - --timestamp=none \
+            --entitlements Jolts.entitlements \
+            --generate-entitlement-der \
+            out/Payload/jolts.app
+          codesign -dvvv out/Payload/jolts.app 2>&1 | head -20
+          python3 - <<'PY'
+          import struct, sys
+          path = "out/Payload/jolts.app/jolts"
+          data = open(path, "rb").read()
+          off = 32
+          ncmds = struct.unpack_from("<I", data, 16)[0]
+          sig = None
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", data, off)
+              if cmd == 0x1D:
+                  dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                  sig = data[dataoff:dataoff + datasize]
+              off += cmdsize
+          if not sig:
+              sys.exit("binary has no code signature")
+          count = struct.unpack_from(">I", sig, 8)[0]
+          cd_off = None
+          slots = []
+          for i in range(count):
+              typ, rel = struct.unpack_from(">II", sig, 12 + i * 8)
+              slots.append(typ)
+              if typ == 0:
+                  cd_off = rel
+          version = struct.unpack_from(">I", sig, cd_off + 8)[0]
+          print("code directory version %s, slots %s" % (hex(version), [hex(s) for s in slots]))
+          if version < 0x20500 or 7 not in slots:
+              sys.exit("signature would be rejected by iOS on launch (need CD >= 0x20500 and a DER entitlements slot)")
+          PY
           (cd out && zip -qry jolts.ipa Payload && rm -rf Payload)
           ls -la out
           shasum -a 256 out/jolts.ipa | tee out/jolts.ipa.sha256
@@ -154,11 +188,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG=ios-v1.2.0
+          TAG=ios-v1.2.1
+          NOTES="Unsigned ipa. 1.2.1 fixes the app closing the moment you open it (iOS was rejecting the old signature). Delete the old jolts app, then sideload this ipa with AltStore or SideStore and trust your Apple ID under Settings, General, VPN and Device Management. See ios/README.md."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --clobber
           else
             gh release create "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --target "$GITHUB_SHA" \
-              --title "jolts iOS 1.2.0 (unsigned, Firebase)" \
-              --notes "Unsigned .ipa built by GitHub Actions. Runs on Firebase Auth + Realtime Database. AI replies use the app's built-in Gemini key. No settings screen. Sideload with AltStore/SideStore (free Apple ID, re-sign every 7 days) or TrollStore where supported. See ios/README.md."
+              --title "jolts iOS 1.2.1" \
+              --notes "$NOTES"
           fi

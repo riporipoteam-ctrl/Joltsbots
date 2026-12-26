@@ -199,9 +199,12 @@ struct ComputerView: View {
                     if let img = socket.frame {
                         Image(uiImage: img).resizable().aspectRatio(1280 / 800, contentMode: .fit)
                             .gesture(SpatialTapGesture().onEnded { v in
-                                let w = geo.size.width, h = w * 800 / 1280
-                                let yOff = (geo.size.height - h) / 2
-                                socket.click(x: (v.location.x / w) * 1280, y: ((v.location.y - max(0, yOff)) / h) * 800)
+                                let w: CGFloat = geo.size.width
+                                let h: CGFloat = w * CGFloat(800) / CGFloat(1280)
+                                let yOff: CGFloat = max(CGFloat(0), (geo.size.height - h) / CGFloat(2))
+                                let px: CGFloat = (v.location.x / w) * CGFloat(1280)
+                                let py: CGFloat = ((v.location.y - yOff) / h) * CGFloat(800)
+                                socket.click(x: Double(px), y: Double(py))
                             })
                             .accessibilityLabel("Live browser view. Tap to click in take-over mode.")
                     } else {

@@ -6,7 +6,7 @@ import Foundation
 struct GeminiClient {
     var apiKey: String = Secrets.geminiKey
 
-    static let models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"]
+    static let models = ["gemini-3.8-flash", "gemini-4-hydrogen"]
 
     struct Reply { var text: String; var model: String }
 
@@ -72,7 +72,7 @@ struct GeminiClient {
             }
             throw BackendError(message: serverMessage.isEmpty ? "Gemini refused the request." : serverMessage)
         }
-        if status == 429 { throw BackendError(message: "Gemini rate limit reached. Wait a minute and try again.") }
+        if status == 429 { throw ModelUnavailable(message: "Gemini rate limit reached. Wait a minute and try again.") }
         throw BackendError(message: serverMessage.isEmpty ? "Gemini request failed (\(status))." : serverMessage)
     }
 }

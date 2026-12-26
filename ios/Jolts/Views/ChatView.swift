@@ -80,23 +80,6 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
-            if !store.hasGeminiKey {
-                Button {
-                    store.selectedTab = 1
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key.fill")
-                        Text("Add your free Gemini API key in Settings to get replies.")
-                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.joltsAccent)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .frame(maxWidth: .infinity)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.joltsAccentSoft))
-                }
-                .buttonStyle(.plain)
-            }
             if chat?.isGroup == true {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {

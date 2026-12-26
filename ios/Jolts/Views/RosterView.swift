@@ -13,6 +13,7 @@ struct RosterView: View {
     @State private var search = ""
     @State private var joltToDelete: Jolt?
     @State private var chatToDelete: ChatSummary?
+    @State private var showSignOutConfirm = false
 
     private var filteredJolts: [Jolt] {
         let all = store.jolts
@@ -35,26 +36,6 @@ struct RosterView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if !store.hasGeminiKey {
-                    Section {
-                        Button {
-                            store.selectedTab = 1
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "key.fill").foregroundStyle(Color.joltsAccent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Add your Gemini API key").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                    Text("Free key from Google AI Studio. Needed for replies.").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
                 Section("Your jolts") {
                     ForEach(filteredJolts) { j in
                         Button { Task { await openDM(j) } } label: {
@@ -110,6 +91,17 @@ struct RosterView: View {
             .refreshable { await store.refreshAll() }
             .navigationTitle("Team")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        if let me = store.me {
+                            Text(me.email)
+                        }
+                        Button("Sign out", role: .destructive) { showSignOutConfirm = true }
+                    } label: {
+                        Image(systemName: "person.crop.circle").font(.title3)
+                    }
+                    .accessibilityLabel("Account")
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showNewGroup = true } label: { Image(systemName: "person.2.fill") }
                         .accessibilityLabel("New group chat")
@@ -144,6 +136,10 @@ struct RosterView: View {
                 Button("Cancel", role: .cancel) { chatToDelete = nil }
             } message: {
                 Text("The messages in it are deleted too. The jolts stay.")
+            }
+            .confirmationDialog("Sign out of jolts?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+                Button("Sign out", role: .destructive) { store.signOut() }
+                Button("Cancel", role: .cancel) {}
             }
             .task { await store.refreshAll() }
         }

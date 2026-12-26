@@ -1,5 +1,4 @@
 import Foundation
-import Security
 import FirebaseCore
 
 /// Public Firebase settings for the ripoai-dff5d project. These values are not secrets:
@@ -18,26 +17,5 @@ enum FirebaseConfig {
         options.projectID = projectID
         options.databaseURL = databaseURL
         FirebaseApp.configure(options: options)
-    }
-}
-
-/// Small Keychain store for the user's own Gemini API key. Sessions are kept by Firebase Auth.
-enum Keychain {
-    static func get(_ account: String) -> String? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: account,
-                                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-
-    static func set(_ value: String?, _ account: String) {
-        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: account]
-        SecItemDelete(base as CFDictionary)
-        guard let value, !value.isEmpty else { return }
-        var add = base
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
     }
 }

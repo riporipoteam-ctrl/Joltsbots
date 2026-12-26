@@ -2,27 +2,35 @@
 
 Native SwiftUI app (iOS 17+) that runs fully on Firebase. No app server is needed:
 
-- **Accounts:** Firebase Auth (email + password, password reset by email) in project `ripoai-dff5d`.
+- **Accounts:** Firebase Auth (email + password) in project `ripoai-dff5d`.
 - **Data:** Firebase Realtime Database under `jolts/`, one private tree per user id (profile, jolts, chats, messages).
-- **AI replies:** the app calls the Gemini API straight from the phone with your own free API key from Google AI Studio. The key is stored in the iPhone Keychain and sent only to Google.
-- **Look:** light by default. The app follows the device appearance automatically (light phone → light UI, dark phone → dark UI) and you can override it in Settings → Appearance. On iOS 26+ the floating controls use Apple's Liquid Glass; older iOS and Reduce Transparency fall back to solid surfaces.
+- **AI replies:** every user gets replies from the app's own Gemini API key. The key is built into the app from the GitHub Actions secret `GEMINI_API_KEY` — users do not enter a key.
+- **Look:** follows the device. A light phone shows the light UI, a dark phone shows the dark UI. No theme setting. On iOS 26+ the floating controls use Apple's Liquid Glass; older iOS and Reduce Transparency fall back to solid surfaces.
 
 ## What's in the app
 
-- **Straight to log in:** no intro, no onboarding. Log in or sign up, and your main jolt (Chief of Staff) plus a Researcher and their chats are created for you.
-- **Team:** your jolts with their own avatars, previews of the last message, group chats, add a jolt from templates (Researcher, Inbox Manager, Site Builder, Meeting Recap), delete a jolt or a group chat.
+- **Straight to log in:** no intro, no onboarding, no settings tab. Log in or sign up, and your main jolt (Chief of Staff) plus a Researcher and their chats are created for you.
+- **Team:** your jolts with their own avatars, previews of the last message, group chats, add a jolt from templates (Researcher, Inbox Manager, Site Builder, Meeting Recap), delete a jolt or a group chat. The account menu (top left) holds sign out.
 - **Chat:** 1:1 and group chats stored in Firebase. Messages you send get a real reply from the jolt, written by Gemini using that jolt's name, role, personality and instructions. Group chats can address everyone or one jolt.
 - **Jolts:** edit name, role and instructions, and change the avatar (12 characters, colours, accents, accessories, Surprise me).
-- **Settings:** appearance (System / Light / Dark), Gemini API key, sign out.
 
 ## One-time Firebase setup (2 minutes, in your Firebase console)
 
-Auth (email/password) is already enabled and works. Two checks:
+Auth (email/password) is already enabled and works. One check:
 
 1. **Realtime Database rules.** Open Firebase console → Realtime Database → Rules, and add the `jolts` block from [`firebase/database.rules.jolts.json`](../firebase/database.rules.jolts.json) inside your existing `"rules": { ... }`. This makes each user's tree readable and writable only by that user. The app works with the current open rules too, but then anyone could read the `jolts/` tree.
-2. **Gemini API key.** In the app: Settings → AI replies → get a free key at https://aistudio.google.com/apikey and paste it. Without a key the app still logs in and shows your chats; it tells you that replies need a key.
 
-No card is needed for Firebase Auth, the Realtime Database or a free Gemini key.
+## The Gemini key
+
+The owner's key comes from one GitHub secret:
+
+1. In the GitHub repo, open **Settings → Secrets and variables → Actions → New repository secret**.
+2. Name it `GEMINI_API_KEY` and paste a key from https://aistudio.google.com/apikey.
+3. Run the **iOS** workflow again. The build writes the key into the app before compiling.
+
+If the secret is missing, the app still logs in and stores chats, and a chat shows "AI replies are not available right now."
+
+**Security note:** a key that ships inside a public app can be extracted from the binary, and every user spends the owner's Gemini quota. Keep the key limited to the free tier and watch its usage in Google AI Studio. To rotate the key, change the secret and rebuild.
 
 ## Honest limits
 
@@ -56,4 +64,4 @@ open Jolts.xcodeproj
 
 Xcode fetches Firebase Auth and Firebase Database from the Swift Package Manager on first build. To build the unsigned `.ipa`, run the **iOS** GitHub workflow; it archives, ad-hoc signs and uploads `jolts.ipa` as an artifact.
 
-The app contains no secret keys. The Firebase config values are public client settings, protected by Firebase Auth and database rules.
+`ios/Jolts/Core/Secrets.swift` in the repository holds an empty key. The workflow replaces it with the `GEMINI_API_KEY` secret at build time. Do not commit a real key to the repo.

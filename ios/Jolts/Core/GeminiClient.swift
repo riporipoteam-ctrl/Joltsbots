@@ -1,10 +1,10 @@
 import Foundation
 
-/// Calls the Gemini API straight from the phone with the user's own free API key.
-/// No server is involved. Free-tier models are tried in order, so one retired model
+/// Calls the Gemini API straight from the phone with the app's own API key.
+/// No server is involved. Models are tried in order, so one retired model
 /// does not break replies.
 struct GeminiClient {
-    var apiKey: String
+    var apiKey: String = Secrets.geminiKey
 
     static let models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"]
 
@@ -68,7 +68,7 @@ struct GeminiClient {
         if status == 404 { throw ModelUnavailable(message: serverMessage.isEmpty ? "Model \(model) is not available." : serverMessage) }
         if status == 400 || status == 401 || status == 403 {
             if serverMessage.localizedCaseInsensitiveContains("api key") || status == 401 || status == 403 {
-                throw BackendError(message: "Your Gemini API key was rejected. Check or replace it in Settings.")
+                throw BackendError(message: "AI replies are not available right now. Try again later.")
             }
             throw BackendError(message: serverMessage.isEmpty ? "Gemini refused the request." : serverMessage)
         }

@@ -3,7 +3,6 @@ import SwiftUI
 @main
 struct JoltsApp: App {
     @StateObject private var store = AppStore()
-    @AppStorage("jolts.theme") private var themeRaw = AppTheme.system.rawValue
 
     init() {
         FirebaseConfig.configure()
@@ -13,8 +12,7 @@ struct JoltsApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                // nil = follow the device: light phones get light, dark phones get dark.
-                .preferredColorScheme(AppTheme(rawValue: themeRaw)?.colorScheme)
+                // No forced style: light phones get the light UI, dark phones get the dark UI.
                 .tint(.joltsAccent)
                 .task { await store.boot() }
         }

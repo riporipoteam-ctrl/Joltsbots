@@ -13,10 +13,6 @@ final class AppStore: ObservableObject {
     @Published var typing: [String: Set<String>] = [:]
     @Published var booted = false
     @Published var lastError: String?
-    @Published var selectedTab = 0
-    @Published var hasGeminiKey = !(Keychain.get(AppStore.geminiKeyName) ?? "").isEmpty
-
-    static let geminiKeyName = "gemini"
 
     var signedIn: Bool { me != nil }
 
@@ -60,7 +56,6 @@ final class AppStore: ObservableObject {
         messages = [:]
         typing = [:]
         lastError = nil
-        selectedTab = 0
     }
 
     // MARK: - sync
@@ -187,8 +182,8 @@ final class AppStore: ObservableObject {
         }
         guard !targets.isEmpty else { return }
 
-        if (Keychain.get(Self.geminiKeyName) ?? "").isEmpty {
-            await appendSystem(chatId: chatId, text: "Add your free Gemini API key in Settings to get replies from \(targets.map(\.name).joined(separator: ", ")).")
+        if Secrets.geminiKey.isEmpty {
+            await appendSystem(chatId: chatId, text: "AI replies are not available right now.")
             return
         }
 
@@ -201,7 +196,8 @@ final class AppStore: ObservableObject {
 
     private func generateReply(chatId: String, jolt: Jolt) async {
         guard let me else { return }
-        guard let key = Keychain.get(Self.geminiKeyName), !key.isEmpty else { return }
+        let key = Secrets.geminiKey
+        guard !key.isEmpty else { return }
         do {
             let history = Array((messages[chatId] ?? []).filter { $0.fromType != "system" }.suffix(20))
             let contents = Self.geminiContents(history)
@@ -267,11 +263,4 @@ final class AppStore: ObservableObject {
         return contents
     }
 
-    // MARK: - Gemini key
-
-    func saveGeminiKey(_ raw: String) {
-        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        Keychain.set(key.isEmpty ? nil : key, Self.geminiKeyName)
-        hasGeminiKey = !key.isEmpty
-    }
 }

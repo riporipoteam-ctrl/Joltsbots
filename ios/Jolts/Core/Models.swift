@@ -1,27 +1,6 @@
 import Foundation
 import SwiftUI
 
-/// Appearance preference. Default is System, so a light phone shows the light UI and a dark
-/// phone shows the dark UI automatically.
-enum AppTheme: String, CaseIterable, Identifiable {
-    case system, light, dark
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
-        }
-    }
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
-    }
-}
-
 /// Arbitrary JSON kept in message meta (e.g. which model answered).
 enum JSONValue: Codable, Hashable {
     case string(String), number(Double), bool(Bool), array([JSONValue]), object([String: JSONValue]), null

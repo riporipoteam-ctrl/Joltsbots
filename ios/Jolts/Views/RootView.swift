@@ -12,7 +12,7 @@ struct RootView: View {
             } else if !store.signedIn {
                 AuthView().transition(.opacity)
             } else {
-                MainTabs().transition(.opacity)
+                RosterView().transition(.opacity)
             }
         }
         .animation(MotionAware.spring(reduceMotion), value: store.signedIn)
@@ -40,18 +40,6 @@ struct StatusBanner: View {
             .padding(.top, 4)
             .accessibilityHint("Tap to dismiss")
             .transition(.move(edge: .top).combined(with: .opacity))
-        }
-    }
-}
-
-struct MainTabs: View {
-    @EnvironmentObject private var store: AppStore
-    var body: some View {
-        TabView(selection: $store.selectedTab) {
-            RosterView()
-                .tabItem { Label("Team", systemImage: "person.3.fill") }.tag(0)
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(1)
         }
     }
 }

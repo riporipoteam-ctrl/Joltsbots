@@ -160,7 +160,7 @@ final class Backend {
 
     func deleteJolt(uid: String, id: String) async throws {
         try await root.child("jolts/\(uid)/\(id)").removeValue()
-        let chats = try list("chats/\(uid)", as: ChatSummary.self)
+        let chats = try await list("chats/\(uid)", as: ChatSummary.self)
         for c in chats where c.joltIds.contains(id) {
             if c.isGroup && c.joltIds.count > 1 { continue }
             try? await root.child("chats/\(uid)/\(c.id)").removeValue()

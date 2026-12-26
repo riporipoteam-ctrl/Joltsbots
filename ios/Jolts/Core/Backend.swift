@@ -10,13 +10,11 @@ struct BackendError: LocalizedError {
 /// Everything the app stores lives in Firebase: accounts in Firebase Auth, data in the
 /// Realtime Database under `jolts/` (one private tree per user id).
 final class Backend {
-    private let root: DatabaseReference
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-
-    init() {
-        root = Database.database(url: FirebaseConfig.databaseURL).reference().child("jolts")
-    }
+    // First use must be after FirebaseConfig.configure(). Calling the database
+    // before that raises an ObjC exception and iOS closes the app.
+    private lazy var root: DatabaseReference = Database.database(url: FirebaseConfig.databaseURL).reference().child("jolts")
 
     // MARK: - ids and time
 
@@ -183,7 +181,7 @@ final class Backend {
         let chat = ChatSummary(
             id: Backend.newId(),
             kind: kind,
-            title: kind == "dm" ? (jolts.first?.name ?? "Chat") : "Group · \(jolts.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }.joined(separator: ", "))",
+            title: kind == "dm" ? (jolts.first?.name ?? "Chat") : "Group \u00b7 \(jolts.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }.joined(separator: ", "))",
             joltIds: jolts.map(\.id),
             jolts: jolts.map(ChatJolt.init(jolt:)),
             preview: "",

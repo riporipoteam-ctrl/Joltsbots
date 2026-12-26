@@ -18,7 +18,7 @@ struct PlanView: View {
                         HStack {
                             Text(s2Active ? "S2 active" : "S1 · free").font(.title2.bold())
                             Spacer()
-                            Image(systemName: "bolt.fill").foregroundStyle(s2Active ? .yellow : .secondary)
+                            Image(systemName: "bolt.fill").foregroundStyle(s2Active ? Color.yellow : .secondary)
                         }
                         if s2Active, let until = store.me?.s2Until, until > 0 {
                             (Text("Until ") + Text(until.asDate, style: .date)).font(.footnote).foregroundStyle(.secondary)
@@ -27,7 +27,7 @@ struct PlanView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     .listRowBackground(Color.clear)
-                    .padding(14).glassChrome(RoundedRectangle(cornerRadius: 20, style: .continuous), tint: s2Active ? .yellow : .joltsAccent)
+                    .padding(14).glassChrome(RoundedRectangle(cornerRadius: 20, style: .continuous), tint: s2Active ? Color.yellow : .joltsAccent)
                 }
 
                 if let u = usage {
@@ -50,7 +50,7 @@ struct PlanView: View {
                         }.disabled(Int(invites?.credits ?? 0) < days * perDay)
                     }
                     ForEach((invites?.creditHistory ?? []).prefix(8)) { c in
-                        HStack { Text(c.reason).font(.footnote); Spacer(); Text(c.delta >= 0 ? "+\(Int(c.delta))" : "\(Int(c.delta))").font(.footnote.monospacedDigit()).foregroundStyle(c.delta >= 0 ? .green : .red) }
+                        HStack { Text(c.reason).font(.footnote); Spacer(); Text(c.delta >= 0 ? "+\(Int(c.delta))" : "\(Int(c.delta))").font(.footnote.monospacedDigit()).foregroundStyle(c.delta >= 0 ? Color.green : .red) }
                     }
                 }
 

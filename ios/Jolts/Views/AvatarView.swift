@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 
 /// Original character faces drawn from the server's avatar spec (character index, colour,
 /// accent, accessory), or the user's uploaded photo. Status animates the ring.

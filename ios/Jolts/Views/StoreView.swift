@@ -49,7 +49,7 @@ struct StoreView: View {
                         Section("Installed") {
                             ForEach(installs) { i in
                                 VStack(alignment: .leading, spacing: 4) {
-                                    HStack { Text(i.name).font(.headline); Spacer(); Text(i.status.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(i.status == "connected" ? .green : .orange) }
+                                    HStack { Text(i.name).font(.headline); Spacer(); Text(i.status.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(i.status == "connected" ? Color.green : .orange) }
                                     Text("\(i.joltName ?? "jolt") · \(i.accountLabel ?? "")").font(.caption).foregroundStyle(.secondary)
                                     if i.status == "needs_auth" { ConnectAuthRow(install: i) { await load() } }
                                 }

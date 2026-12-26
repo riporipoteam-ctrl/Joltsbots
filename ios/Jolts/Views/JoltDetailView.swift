@@ -185,7 +185,7 @@ struct ComputerView: View {
                     .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
             }
             HStack {
-                Circle().fill(socket.awake ? .green : .gray).frame(width: 8)
+                Circle().fill(socket.awake ? Color.green : Color.gray).frame(width: 8)
                 Text(socket.awake ? (socket.takeOver ? "You're in control" : "Awake — jolt is driving") : "Asleep")
                     .font(.caption.weight(.semibold))
                 Spacer()

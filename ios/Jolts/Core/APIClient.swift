@@ -30,6 +30,7 @@ enum Keychain {
 }
 
 struct Empty: Codable {}
+struct ServerError: Decodable { var error: String? }
 struct OK: Codable { var ok: Bool? }
 
 final class APIClient {
@@ -73,8 +74,7 @@ final class APIClient {
         }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            struct Err: Decodable { var error: String? }
-            let msg = (try? decoder.decode(Err.self, from: data))?.error ?? "Request failed (\(status))"
+            let msg = (try? decoder.decode(ServerError.self, from: data))?.error ?? "Request failed (\(status))"
             throw APIError(status: status, message: msg)
         }
         if T.self == Empty.self { return Empty() as! T }

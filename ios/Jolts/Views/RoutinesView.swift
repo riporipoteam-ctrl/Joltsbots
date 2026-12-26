@@ -29,7 +29,7 @@ struct RoutinesView: View {
                         ForEach(Array((r.runs ?? []).suffix(3).reversed())) { run in
                             HStack(spacing: 6) {
                                 Image(systemName: run.status == "success" ? "checkmark.circle" : run.status == "failed" ? "xmark.circle" : "clock")
-                                    .foregroundStyle(run.status == "success" ? .green : run.status == "failed" ? .red : .blue)
+                                    .foregroundStyle(run.status == "success" ? Color.green : run.status == "failed" ? Color.red : .blue)
                                 Text(run.at.asDate.formatted(date: .abbreviated, time: .shortened))
                                 if let m = run.model { Text(m).foregroundStyle(.secondary) }
                                 if let e = run.error { Text(e).foregroundStyle(.red).lineLimit(1) }

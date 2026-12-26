@@ -65,6 +65,10 @@ jobs:
           set -euo pipefail
           rm -rf out && mkdir -p out/Payload
           cp -R build/jolts.xcarchive/Products/Applications/jolts.app out/Payload/
+          # Ad-hoc sign so sideload signers (Scarlet, ESign, AltStore) accept the bundle
+          find out/Payload/jolts.app -name '*.dylib' -o -name '*.framework' | while read f; do codesign --force --sign - --timestamp=none "$f"; done
+          codesign --force --sign - --timestamp=none --generate-entitlement-der out/Payload/jolts.app
+          codesign -dv out/Payload/jolts.app 2>&1 | head -5
           (cd out && zip -qry jolts.ipa Payload && rm -rf Payload)
           ls -la out
           shasum -a 256 out/jolts.ipa | tee out/jolts.ipa.sha256

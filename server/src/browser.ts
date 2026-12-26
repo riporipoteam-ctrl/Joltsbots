@@ -370,7 +370,7 @@ export async function agentBrowserAction(user: User, jolt: Jolt, action: string,
           : await page.locator("body").innerText({ timeout: 5000 }).catch(() => "");
         const links = await page
           .locator("a[href]")
-          .evaluateAll((els) => els.slice(0, 30).map((e) => ({ text: (e.textContent || "").trim().slice(0, 80), href: (e as HTMLAnchorElement).href })))
+          .evaluateAll((els) => els.slice(0, 30).map((e) => ({ text: (e.textContent || "").trim().slice(0, 80), href: (e as unknown as { href?: string }).href || "" })))
           .catch(() => []);
         touchIdle(session);
         return {
@@ -380,7 +380,7 @@ export async function agentBrowserAction(user: User, jolt: Jolt, action: string,
         };
       }
       case "tabs": {
-        const tabs = await session.context.pages().then((pages) => pages.map((p, i) => ({ id: `tab-${i + 1}`, url: p.url(), title: "" })));
+        const tabs = session.context.pages().map((p, i) => ({ id: `tab-${i + 1}`, url: p.url(), title: "" }));
         jolt.computer.tabs = tabs;
         persist();
         return { ok: true, observation: tabs.map((t) => `${t.id}: ${t.url}`).join("\n"), url: page.url(), tabs };

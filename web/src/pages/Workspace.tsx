@@ -292,7 +292,7 @@ export function Workspace() {
               <span className={`badge ${user?.tier === "s2" ? "s2" : "s1"}`}>{user?.tier === "s2" ? "S2 · Helium first" : "S1 · free"}</span>
               <span className="tiny muted">{(usage?.credits ?? user?.credits ?? 0)} credits</span>
             </div>
-            <div className="meter ${usage && usage.usedToday / Math.max(1, usage.limits.dailyRequests) > 0.8 ? "warn" : ""}">
+            <div className={`meter ${usage && usage.usedToday / Math.max(1, usage.limits.dailyRequests) > 0.8 ? "warn" : ""}`}>
               <i style={{ width: `${usage ? Math.min(100, (usage.usedToday / Math.max(1, usage.limits.dailyRequests)) * 100) : 0}%` }} />
             </div>
             <div className="tiny muted">{usage ? `${usage.remainingToday}/${usage.limits.dailyRequests} replies left today` : "Usage loads with your team"} · resets 00:00 UTC</div>

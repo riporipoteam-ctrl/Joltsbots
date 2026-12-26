@@ -36,6 +36,7 @@ import {
   rateLimit,
   safeJson,
   toBool,
+  truncate,
 } from "./util.ts";
 import { decryptSecret, encryptSecret, hashPassword, randomToken, sha256, verifyPassword } from "./crypto.ts";
 import {
@@ -95,14 +96,14 @@ import {
 } from "./engine.ts";
 import * as browserRuntime from "./browser.ts";
 import { exchangeGoogleCode, googleUserEmail } from "./connectors.ts";
-import { createRoutine, deleteRoutine, fireRoutine, fireTriggers, listRoutines, updateRoutine } from "./routines.ts";
+import { createRoutine, deleteRoutine, fireRoutine, fireTriggers, listRoutines, tickRoutines, updateRoutine } from "./routines.ts";
 import { runSandbox } from "./sandbox.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC_BASE = (process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL || "").replace(/\/+$/, "");
 
-export const app = express();
+const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", true);
 app.use((req, res, next) => {
@@ -604,7 +605,7 @@ app.post("/api/jolts", (req, res) => {
 
 function ownedJolt(req: Request): { user: User; jolt: Jolt } {
   const user = requireUser(req);
-  const jolt = joltById(user.id, req.params.id);
+  const jolt = joltById(user.id, String(req.params.id));
   if (!jolt) throw new HttpError(404, "Jolt not found.");
   return { user, jolt };
 }

@@ -47,7 +47,7 @@ export function wrapUntrusted(label: string, content: string): string {
 export interface ToolDef {
   name: string;
   description: string;
-  params: Record<string, { type: string; description: string }>;
+  params: Record<string, { type: string; description?: string }>;
   required: string[];
 }
 
@@ -1184,7 +1184,7 @@ async function runTask(taskId: string): Promise<void> {
       if (task.parentTaskId) notifyParentOfChild(task);
     }
   } finally {
-    activeRuns.delete(task.id);
+    activeRuns.delete(taskId);
     const task = state.tasks.find((t) => t.id === taskId);
     if (task && ["done", "failed", "cancelled"].includes(task.status)) {
       const jolt = joltById(task.userId, task.joltId);

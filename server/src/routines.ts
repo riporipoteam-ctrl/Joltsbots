@@ -202,7 +202,7 @@ async function watchRun(routineId: string, taskId: string): Promise<void> {
       rec.model = task.modelUsed;
       rec.seconds = Math.round((Date.now() - task.createdAt) / 1000);
       persist();
-      if (task.status !== "running") return;
+      if (task.status === "done" || task.status === "failed" || task.status === "cancelled") return;
     }
     if (task.status !== "working" && task.status !== "queued") return;
   }

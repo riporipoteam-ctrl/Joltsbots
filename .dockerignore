@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.git
+.gitignore
+data
+**/data
+server/public
+web/dist
+*.log
+.DS_Store
+.venv
+ios/Pods
+android/.gradle
+android/app/build

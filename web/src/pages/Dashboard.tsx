@@ -56,7 +56,7 @@ export function Dashboard({ sub, jolts, refreshLists }: { sub: string; jolts: Jo
 // ---------------------------------------------------------------------------
 interface InviteData {
   inviteCode: string;
-  invites: { id: string; code: string; status: string; invitedName?: string; createdAt: number; rewardDays?: number; rewardCredits?: number; reason?: string }[];
+  invites: { id: string; code?: string; status: string; invitedName?: string; createdAt: number; rewardDays?: number; rewardCredits?: number; reason?: string }[];
   economy: { inviteRewardDays: number; invitesPerReward: number; creditsPerS2Day: number; dailyCreditReward: number; maxInvitesPerDay: number; signupCredits: number };
   s2Until: number;
   credits: number;

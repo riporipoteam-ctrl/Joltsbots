@@ -1,12 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import path from "node:path";
 
 // The web app is built into server/public, which the Express server serves.
 export default defineConfig({
   plugins: [react()],
   build: {
-    outDir: path.resolve(__dirname, "../server/public"),
+    outDir: "../server/public",
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 1400,

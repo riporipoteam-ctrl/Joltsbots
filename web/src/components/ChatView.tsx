@@ -323,7 +323,7 @@ export function ChatView({ chat, jolts, onOpenDetail, refreshLists }: ChatViewPr
                       </a>
                     )
                   )}
-                  {(meta.model || meta.fallbacks) && (
+                  {(Boolean(meta.model) || Boolean(meta.fallbacks)) && (
                     <div className="msg-meta">
                       {meta.model ? `answered by ${String(meta.model)}` : ""}
                       {Array.isArray(meta.fallbacks) && meta.fallbacks.length ? ` · fell back from ${meta.fallbacks.join(", ")}` : ""}
@@ -376,7 +376,7 @@ export function ChatView({ chat, jolts, onOpenDetail, refreshLists }: ChatViewPr
               e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent as { isComposing?: boolean }).isComposing) {
                 e.preventDefault();
                 void send();
               }

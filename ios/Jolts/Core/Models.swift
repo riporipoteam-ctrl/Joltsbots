@@ -46,16 +46,16 @@ struct AvatarSpec: Codable, Hashable {
     var seed: Double? = nil
 
     static let characters = ["bloop", "mochi", "pixel", "nori", "sunny", "pip", "bean", "luna", "ziggy", "coco", "fizz", "omi"]
-    static let colors = ["#6C4CF5", "#4F8BFF", "#2ED3B7", "#FF7A59", "#FFB84D", "#FF5C8A", "#9BE564", "#B57BFF", "#38BDF8", "#F472B6", "#FACC15", "#34D399"]
+    static let colors = ["#FF4D6D", "#FF9F1C", "#2EC4B6", "#3A86FF", "#9B5DE5", "#F15BB5", "#22C55E", "#111111"]
     static let accessories = ["none", "antenna", "halo", "glasses", "headphones", "crown", "sparkle", "bow"]
 
     static func random() -> AvatarSpec {
         AvatarSpec(
             type: "character",
             character: Int.random(in: 0..<characters.count),
-            color: colors.randomElement() ?? "#6C4CF5",
-            accent: colors.randomElement() ?? "#38BDF8",
-            accessory: accessories.randomElement() ?? "none",
+            color: colors.randomElement() ?? "#3A86FF",
+            accent: colors.randomElement() ?? "#FF9F1C",
+            accessory: "none",
             seed: Double(Int.random(in: 0..<1_000_000_000))
         )
     }
@@ -79,6 +79,8 @@ struct Jolt: Codable, Hashable, Identifiable {
     var isMain: Bool? = false
     var createdAt: Double? = nil
     var updatedAt: Double? = nil
+    var memory: String? = nil
+    var rules: String? = nil
 }
 
 struct ChatJolt: Codable, Hashable, Identifiable {
@@ -138,47 +140,63 @@ struct JoltTemplate: Identifiable, Hashable {
     }
 
     static let chiefOfStaff = JoltTemplate(
-        id: "chief-of-staff", name: "Chief of Staff", role: "Main jolt · plans and splits work",
-        description: "Your main jolt. It takes big requests, splits them into steps and reports back as one answer.",
-        instructions: "You are the user's main jolt. Break big requests into clear steps. Plan first, then answer in one clean summary. Point out risks and what you could not verify.",
-        personality: "Calm, organised, direct.",
-        avatar: AvatarSpec(type: "character", character: 8, color: "#6C4CF5", accent: "#FACC15", accessory: "crown", seed: 7),
+        id: "chief-of-staff", name: "Chief of Staff", role: "Plans, prioritizes and coordinates",
+        description: "Turns messy requests into a clear plan, splits the work and gives you one clean answer.",
+        instructions: "You are the user's main teammate. Give crisp, structured answers. Lead with the answer or plan, use short numbered steps when useful, and finish with the next action. Be honest about anything you cannot verify or execute.",
+        personality: "Calm, sharp, direct.",
+        avatar: AvatarSpec(type: "character", character: 0, color: "#111111", accent: "#FFFFFF", accessory: "none", seed: 7),
         isMain: true
     )
 
     static let researcher = JoltTemplate(
-        id: "researcher", name: "Researcher", role: "Finds and checks facts",
-        description: "Digs into a topic, compares sources and gives you a short, clear brief.",
-        instructions: "Research the topic the user gives you. Give a structured brief: key facts, open questions and what still needs checking. Never invent sources or links.",
-        personality: "Curious, careful, thorough.",
-        avatar: AvatarSpec(type: "character", character: 5, color: "#38BDF8", accent: "#6C4CF5", accessory: "glasses", seed: 21)
+        id: "researcher", name: "Researcher", role: "Finds angles and checks facts",
+        description: "Breaks down topics, compares options and turns information into a clear brief.",
+        instructions: "Give concise, well-structured briefs. Separate known facts from assumptions. Never invent sources, URLs or statistics; say plainly when you cannot verify something.",
+        personality: "Curious, careful, clear.",
+        avatar: AvatarSpec(type: "character", character: 1, color: "#2EC4B6", accent: "#111111", accessory: "none", seed: 21)
     )
 
     static let inboxManager = JoltTemplate(
-        id: "inbox-manager", name: "Inbox Manager", role: "Sorts mail and drafts replies",
-        description: "Turns a messy inbox into a short list of what matters and drafts replies for you.",
-        instructions: "Read what the user pastes from their inbox. Sort it into urgent, reply-needed and ignore. Draft short replies when asked.",
-        personality: "Warm, concise, practical.",
-        avatar: AvatarSpec(type: "character", character: 2, color: "#2ED3B7", accent: "#FFB84D", accessory: "sparkle", seed: 33)
+        id: "inbox-manager", name: "Inbox Manager", role: "Sorts messages and drafts replies",
+        description: "Prioritizes pasted emails or messages and drafts short replies in your voice.",
+        instructions: "Sort pasted messages into Urgent, Needs a reply and Can wait. Draft natural, concise replies that sound human, never stiff corporate filler.",
+        personality: "Warm, crisp, practical.",
+        avatar: AvatarSpec(type: "character", character: 3, color: "#FF9F1C", accent: "#111111", accessory: "none", seed: 33)
     )
 
     static let siteBuilder = JoltTemplate(
-        id: "site-builder", name: "Site Builder", role: "Writes pages and small web apps",
-        description: "Writes clean HTML, CSS and JavaScript for a page or a small web app.",
-        instructions: "Write complete, runnable HTML/CSS/JS in one file when you can. Keep the code short and explain how to open it.",
+        id: "site-builder", name: "Site Builder", role: "Builds web pages and code",
+        description: "Writes clean HTML, CSS, JavaScript and UI components you can run right away.",
+        instructions: "Write complete, runnable code in fenced blocks. Prefer simple modern solutions without heavy dependencies, and explain briefly how to run the result.",
         personality: "Playful, exact, fast.",
-        avatar: AvatarSpec(type: "character", character: 0, color: "#FF7A59", accent: "#38BDF8", accessory: "headphones", seed: 44)
+        avatar: AvatarSpec(type: "character", character: 2, color: "#3A86FF", accent: "#FFFFFF", accessory: "none", seed: 44)
     )
 
     static let meetingRecap = JoltTemplate(
-        id: "meeting-recap", name: "Meeting Recap", role: "Turns notes into decisions and tasks",
-        description: "Takes raw meeting notes and gives you decisions, owners and next steps.",
-        instructions: "Summarise the notes into: decisions, action items with owners and dates, and open questions. Keep it short.",
+        id: "meeting-recap", name: "Meeting Recap", role: "Decisions, owners and next steps",
+        description: "Turns raw notes into decisions, action items and open questions.",
+        instructions: "Extract Decisions, Action items (with owner and due date when stated) and Open questions. Keep everything scannable and short.",
         personality: "Neat, neutral, reliable.",
-        avatar: AvatarSpec(type: "character", character: 9, color: "#B57BFF", accent: "#9BE564", accessory: "halo", seed: 55)
+        avatar: AvatarSpec(type: "character", character: 4, color: "#F15BB5", accent: "#FFFFFF", accessory: "none", seed: 55)
     )
 
-    static let all: [JoltTemplate] = [chiefOfStaff, researcher, inboxManager, siteBuilder, meetingRecap]
+    static let writer = JoltTemplate(
+        id: "writer", name: "Writer", role: "Drafts posts, emails and docs",
+        description: "Writes punchy drafts in your voice and rewrites anything that sounds clunky.",
+        instructions: "Write natural, specific prose with zero clichés or corporate buzzwords. Match the user's tone, keep sentences tight, and offer one strong draft instead of hedging.",
+        personality: "Witty, sharp, economical.",
+        avatar: AvatarSpec(type: "character", character: 5, color: "#22C55E", accent: "#FFFFFF", accessory: "none", seed: 61)
+    )
+
+    static let salesBot = JoltTemplate(
+        id: "sales-bot", name: "Outbound Bot", role: "Research angles and outreach drafts",
+        description: "Plans outreach, writes personalized openers and preps follow-up sequences.",
+        instructions: "Create personalized outreach based only on details the user provides. Write short, specific openers with clear calls to action and never fabricate facts about prospects.",
+        personality: "Confident, concise, respectful.",
+        avatar: AvatarSpec(type: "character", character: 6, color: "#9B5DE5", accent: "#FFFFFF", accessory: "none", seed: 77)
+    )
+
+    static let all: [JoltTemplate] = [chiefOfStaff, researcher, inboxManager, siteBuilder, meetingRecap, writer, salesBot]
     /// Templates you can add; the main jolt is created automatically at sign-up.
     static let gallery: [JoltTemplate] = all.filter { !$0.isMain }
 }

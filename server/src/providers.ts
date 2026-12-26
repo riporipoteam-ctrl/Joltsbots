@@ -363,13 +363,13 @@ export function buildChains(overrides: ProviderKeys = {}): RouterConfig {
     },
     {
       provider: "gemini",
-      model: geminiModel("GEMINI_GEMMA_MODEL", "gemma-3-27b-it"),
+      model: geminiModel("GEMINI_GEMMA_MODEL", "gemma-4-31b-it"),
       label: "Gemma 3 27B",
       configured: () => Boolean(geminiKey()),
       call: (i) =>
         callGemini({
           apiKey: geminiKey(),
-          model: geminiModel("GEMINI_GEMMA_MODEL", "gemma-3-27b-it"),
+          model: geminiModel("GEMINI_GEMMA_MODEL", "gemma-4-31b-it"),
           messages: i.messages,
           maxTokens: i.maxTokens,
           thinkingLevel: "none",

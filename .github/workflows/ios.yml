@@ -19,7 +19,9 @@ concurrency:
 jobs:
   ios:
     name: Build unsigned .ipa + simulator screenshot
-    runs-on: macos-15
+    # GitHub-hosted arm64 macOS runners are heavily capacity-constrained (jobs sit
+    # queued 15 min and get cancelled before any step runs), so build on Intel.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

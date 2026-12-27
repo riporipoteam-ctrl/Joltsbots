@@ -177,7 +177,7 @@ final class Backend {
         if !snap.exists() { return [] }
         var ids: [String] = []
         for child in snap.children {
-            if let c = child as? DataSnapshot, let key = c.key { ids.append(key) }
+            ids.append(child.key)
         }
         return ids
     }

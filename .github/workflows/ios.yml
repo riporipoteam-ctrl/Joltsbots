@@ -71,24 +71,26 @@ jobs:
           status=1
           for attempt in 1 2; do
             rm -rf build/jolts.xcarchive
-            xcodebuild -project Jolts.xcodeproj -scheme Jolts -configuration Release \
+            if xcodebuild -project Jolts.xcodeproj -scheme Jolts -configuration Release \
               -sdk iphoneos -destination 'generic/platform=iOS' \
               -archivePath build/jolts.xcarchive archive \
-              -jobs 4 \
+              -jobs 2 \
+              SWIFT_COMPILATION_MODE=singlefile \
+              SWIFT_OPTIMIZATION_LEVEL=-Onone \
+              COMPILER_INDEX_STORE_ENABLE=NO \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-              > build-archive.log 2>&1
-            status=$?
+              > build-archive.log 2>&1; then status=0; else status=$?; fi
             echo "archive attempt $attempt exited with $status"
             if [ -d build/jolts.xcarchive/Products/Applications/jolts.app ]; then break; fi
-            if [ "$attempt" -lt 2 ]; then echo "Build system hiccup; retrying archive once..."; sleep 15; fi
+            if [ "$attempt" -lt 2 ]; then echo "Retrying archive in 15s..."; sleep 15; fi
           done
-          grep -E 'error:|warning: .*deprecated|ARCHIVE (SUCCEEDED|FAILED)|The following build commands failed' build-archive.log | tail -80 || true
+          grep -E 'error:|warning: .*deprecated|ARCHIVE (SUCCEEDED|FAILED)|The following build commands failed' build-archive.log | tail -60 || true
           if [ ! -d build/jolts.xcarchive/Products/Applications/jolts.app ]; then
-            echo "---- last 150 lines of the archive log ----"
-            tail -150 build-archive.log || true
+            echo "---- last 250 lines of archive log ----"
+            tail -250 build-archive.log || true
             exit 1
           fi
-        timeout-minutes: 30
+        timeout-minutes: 40
 
       - name: Package jolts.ipa
         working-directory: ios

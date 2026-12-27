@@ -101,10 +101,12 @@ jobs:
           set -euo pipefail
           rm -rf out && mkdir -p out/Payload
           cp -R build/jolts.xcarchive/Products/Applications/jolts.app out/Payload/
-          # iOS 15+ quits an app on launch when its code directory is older than
-          # 0x20500 (no DER entitlements). An empty ad-hoc signature stays at
-          # 0x20400, which is why the icon bounced and the app closed. Signing
-          # with a real entitlements file is what makes codesign emit 0x20500.
+          # iOS 15+ quits an app on launch when its signature carries no DER
+          # entitlements. An empty ad-hoc signature has no slots at all, which is
+          # why the icon bounced and the app closed. Signing with a real
+          # entitlements file plus --generate-entitlement-der adds the DER slot
+          # (0x7) that iOS requires; ad-hoc codesign still reports the code
+          # directory as 0x20400, so the DER slot is what we verify.
           # AltStore and SideStore replace $(AppIdentifierPrefix) when they re-sign.
           codesign --force --sign - --timestamp=none \
             --entitlements Jolts.entitlements \
@@ -136,8 +138,8 @@ jobs:
                   cd_off = rel
           version = struct.unpack_from(">I", sig, cd_off + 8)[0]
           print("code directory version %s, slots %s" % (hex(version), [hex(s) for s in slots]))
-          if version < 0x20500 or 7 not in slots:
-              sys.exit("signature would be rejected by iOS on launch (need CD >= 0x20500 and a DER entitlements slot)")
+          if 7 not in slots:
+              sys.exit("signature has no DER entitlements slot; iOS would reject it on launch")
           PY
           (cd out && zip -qry jolts.ipa Payload && rm -rf Payload)
           ls -la out
@@ -205,11 +207,13 @@ jobs:
           if-no-files-found: warn
 
       - name: Publish GitHub Release (main only)
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        # Publish whenever the ipa exists, even if the optional simulator screenshot step failed.
+        if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          test -f ios/out/jolts.ipa || { echo "No ios/out/jolts.ipa was produced; nothing to publish."; exit 0; }
           TAG=ios-v2.0.0
           NOTES="Unsigned ipa. 2.0.0 is the dark Liquid Glass rebuild: glass roster with live status, effort slider (Low / Medium / High / Max), S1 vs S2 model tiers, credits, daily reward, invite codes, Details / Library / Computer tabs, and reliable Gemini replies (retry with backoff, model discovery and fallback instead of dying on the first 503). Delete the old jolts app, then sideload this ipa with AltStore or SideStore and trust your Apple ID under Settings, General, VPN and Device Management. See ios/README.md."
           if gh release view "$TAG" >/dev/null 2>&1; then

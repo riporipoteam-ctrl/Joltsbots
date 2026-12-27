@@ -141,6 +141,9 @@ jobs:
           xcrun simctl launch "$UDID" app.jolts.ios
           sleep 9
           xcrun simctl io "$UDID" screenshot "out/screenshots/01-login.png"
+          # Do not trust a screenshot alone: the home screen looks like success.
+          # Fail the step unless the jolts process is still alive after launch.
+          xcrun simctl spawn "$UDID" launchctl list | grep -i 'app.jolts.ios' || { echo "jolts is NOT running: it crashed on launch"; exit 1; }
           ls -la out/screenshots
 
       - name: Collect logs
@@ -178,12 +181,12 @@ jobs:
         run: |
           set -euo pipefail
           test -f ios/out/jolts.ipa || { echo "No ios/out/jolts.ipa was produced; nothing to publish."; exit 0; }
-          TAG=ios-v2.0.1
-          NOTES="Unsigned ipa, repackaged for third-party signers. 2.0.1 is the dark Liquid Glass rebuild with glass roster and live status, effort slider (Low / Medium / High / Max), S1 vs S2 model tiers, credits, daily reward, invite codes, Details / Library / Computer tabs, and Gemini replies that retry and fall back across models. Difference from 2.0.0: the bundle is ad-hoc signed WITHOUT a baked-in entitlements template, so online signers (AppleJr and similar) accept it again; the signer supplies the real entitlements. Delete the old jolts app before installing. See ios/README.md."
+          TAG=ios-v2.0.2
+          NOTES="Unsigned ipa. 2.0.2 fixes the immediate launch crash: Firebase was configured with a web app ID, which the iOS SDK rejects at startup. This build uses an iOS-format Firebase app ID for the same project. No interface changes from 2.0.1. Delete the old jolts app before installing, then sign and install this ipa as before. See ios/README.md."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --clobber
           else
             gh release create "$TAG" ios/out/jolts.ipa ios/out/jolts.ipa.sha256 --target "$GITHUB_SHA" \
-              --title "jolts iOS 2.0.1" \
+              --title "jolts iOS 2.0.2" \
               --notes "$NOTES"
           fi

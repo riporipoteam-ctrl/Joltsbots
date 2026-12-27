@@ -74,6 +74,7 @@ struct Me: Codable, Hashable {
     var invitedBy: String? = nil
     var inviteCount: Int? = nil
     var dailyRewardOn: String? = nil    // yyyy-MM-dd of the last claimed daily reward
+    var defaultEffort: String? = nil     // low | medium | high | max, the owner's preferred default
 }
 
 struct Jolt: Codable, Hashable, Identifiable {

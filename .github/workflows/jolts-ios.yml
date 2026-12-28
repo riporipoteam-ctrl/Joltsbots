@@ -30,6 +30,18 @@ jobs:
         run: pnpm --filter @rakazo/mobile exec expo prebuild --platform ios --clean
         env:
           CI: "1"
+          RCT_USE_PREBUILT_RNCORE: "1"
+          RCT_USE_RN_DEP: "1"
+      - name: Install pods (prebuilt React Native + Hermes)
+        working-directory: apps/mobile/ios
+        env:
+          RCT_USE_PREBUILT_RNCORE: "1"
+          RCT_USE_RN_DEP: "1"
+        run: |
+          set -euo pipefail
+          ls
+          pod install || pod install --repo-update
+          ls -d ./*.xcworkspace
       - name: Archive for device, signing off
         working-directory: apps/mobile/ios
         run: |

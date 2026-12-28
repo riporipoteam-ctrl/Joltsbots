@@ -727,7 +727,7 @@ const MODEL_CATALOG = MODEL_CHOICES.map((choice) => ({
 
 /** Reads that have an honest empty answer: nothing of that kind exists in jolts. */
 const EMPTY_READ =
-  /^(list|listArchived|listSpace|listForMentions|status|catalog|pins|sideChats|suggestions|activity|upcoming|templates|credentials|backups|summary|limits|overrides|providers|providerConfig|pending|nativeCalendarPending|emailAddresses|cart|replies|get|forRole|role|media|budget|recent|search|query|exists|updates|templateShares|connections|devices|sessions)$/;
+  /^(list|listArchived|listSpace|chatPins|listForMentions|status|catalog|pins|sideChats|suggestions|activity|upcoming|templates|credentials|backups|summary|limits|overrides|providers|providerConfig|pending|nativeCalendarPending|emailAddresses|cart|replies|get|forRole|role|media|budget|recent|search|query|exists|updates|templateShares|connections|devices|sessions)$/;
 
 /** Bookkeeping calls with nothing to record in jolts; answering them empty changes no data. */
 const NO_OP = new Set([
@@ -872,6 +872,9 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       return emptyAnswer(proc)?.value ?? { exists: false };
     case "onboarding/firstBot":
       return emptyAnswer(proc)?.value ?? null;
+    case "spacePolicy/get":
+      // The user's own space: no policy, and bots are theirs to create.
+      return { model: null, membersCreateBots: true, allowedTools: null, canEdit: false };
     case "aiConsent/status":
       return { scope: "jolts", version: "1", recipients: [] };
     case "threads/get":

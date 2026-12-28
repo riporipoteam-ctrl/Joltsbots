@@ -106,7 +106,8 @@ export async function loadApiBase() {
     readSecureItem(ENDPOINT_KEY),
     readSecureItem(SPACE_KEY),
   ]);
-  if (storedEndpoint.ok && storedEndpoint.value) {
+  // jolts always talks to its on-device API; a server saved by an older build is ignored.
+  if (storedEndpoint.ok && storedEndpoint.value && storedEndpoint.value === apiBase) {
     const parsed = normalizeApiBase(storedEndpoint.value);
     if (parsed.ok) {
       apiBase = parsed.url;

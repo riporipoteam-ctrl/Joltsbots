@@ -20,12 +20,7 @@
           }
         }
       ],
-      [
-        "expo-router",
-        {
-          "root": "./jolts-app"
-        }
-      ],
+      "expo-router",
       "expo-secure-store",
       [
         "expo-audio",

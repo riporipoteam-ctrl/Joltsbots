@@ -1,0 +1,1086 @@
+// jolts has no server. The original app screens still speak their server's protocol (oRPC under
+// /rpc/* and better-auth under /api/auth/*), so every request to JOLTS_API_BASE is answered here,
+// on the device, from Firebase (auth + Realtime Database) and Groq. Anything that needs a real
+// server (computers, browser, integrations, billing, voice, ...) answers with an empty result the
+// screens already handle, or a plain "not available in jolts" error. Nothing is faked.
+import { BOT_COLORS, appContract } from "@rakazo/contracts";
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
+import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
+import * as z from "zod";
+import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
+import { type ChatTurn, DEFAULT_MODEL, MODEL_CHOICES, groqReply } from "./groq";
+import { authErrorText } from "./session";
+
+import { JOLTS_API_BASE } from "../api/server-config";
+
+export { JOLTS_API_BASE };
+export const isJoltsUrl = (url: string) => url === JOLTS_API_BASE || url.startsWith(`${JOLTS_API_BASE}/`);
+
+const GROQ_PROVIDER = "groq";
+const GROQ_CREDENTIAL = "groq";
+const NOT_AVAILABLE = "This isn't available in jolts yet.";
+
+class RpcFailure extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code = "NOT_FOUND",
+  ) {
+    super(message);
+  }
+}
+const notAvailable = () => new RpcFailure(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+const unauthorized = () => new RpcFailure(401, "Sign in again", "UNAUTHORIZED");
+
+// ---------------------------------------------------------------------------------------------
+// A Response the app's readers accept (they read `body.getReader()`, `headers`, `url`).
+
+const encoder: { encode(text: string): Uint8Array } =
+  typeof TextEncoder === "function" ? new TextEncoder() : { encode: utf8 };
+function utf8(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const ch of text) {
+    let c = ch.codePointAt(0) ?? 0;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else {
+      c = Math.min(c, 0x10ffff);
+      out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+  }
+  return new Uint8Array(out);
+}
+
+type Chunks = { next(): Promise<Uint8Array | null>; cancel(): void };
+
+function makeResponse(
+  url: string,
+  status: number,
+  chunks: Chunks,
+  headers: Record<string, string> = {},
+): Response {
+  let locked = false;
+  const readAll = async () => {
+    let text = "";
+    const decoder = new TextDecoder();
+    for (;;) {
+      const chunk = await chunks.next();
+      if (!chunk) break;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    return text + decoder.decode();
+  };
+  const body = {
+    locked: false,
+    getReader() {
+      locked = true;
+      return {
+        read: async () => {
+          const value = await chunks.next();
+          return value ? { done: false, value } : { done: true, value: undefined };
+        },
+        cancel: async () => chunks.cancel(),
+        releaseLock: () => {
+          locked = false;
+        },
+        closed: Promise.resolve(undefined),
+      };
+    },
+    cancel: async () => chunks.cancel(),
+  };
+  const response = {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: String(status),
+    url,
+    redirected: false,
+    type: "basic",
+    headers: new Headers({ "content-type": "application/json", ...headers }),
+    body,
+    get bodyUsed() {
+      return locked;
+    },
+    text: readAll,
+    json: async () => JSON.parse(await readAll()),
+    arrayBuffer: async () => encoder.encode(await readAll()).buffer,
+    clone: () => response,
+  };
+  return response as unknown as Response;
+}
+
+function jsonResponse(url: string, status: number, value: unknown, headers?: Record<string, string>) {
+  let pending: Uint8Array | null = encoder.encode(value === undefined ? "" : JSON.stringify(value));
+  return makeResponse(
+    url,
+    status,
+    {
+      next: async () => {
+        const out = pending;
+        pending = null;
+        return out && out.byteLength ? out : null;
+      },
+      cancel: () => {
+        pending = null;
+      },
+    },
+    headers,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session
+
+async function currentUser(): Promise<User | null> {
+  const auth = firebaseAuth();
+  const ready = (auth as unknown as { authStateReady?: () => Promise<void> }).authStateReady;
+  if (ready) await ready.call(auth).catch(() => undefined);
+  return auth.currentUser;
+}
+async function requireUser(): Promise<User> {
+  const user = await currentUser();
+  if (!user) throw unauthorized();
+  return user;
+}
+const spaceIdFor = (uid: string) => `space-${uid}`;
+const tokenFor = (user: User) => `jolts.${user.uid}`;
+const displayName = (user: User) => user.displayName?.trim() || user.email?.split("@")[0] || "You";
+
+// ---------------------------------------------------------------------------------------------
+// Data (the same RTDB layout the rest of jolts uses: jolts/{jolts,chats,messages,users}/{uid})
+
+const dbPath = (...parts: string[]) => [JOLTS_ROOT, ...parts].join("/");
+const dbRef = (...parts: string[]) => ref(firebaseDb(), dbPath(...parts));
+
+type StoredBot = {
+  name?: string;
+  instructions?: string;
+  model?: string;
+  memory?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  /** The original app's bot settings, kept beside the jolts fields. */
+  rk?: Record<string, unknown>;
+};
+type StoredChat = { botId?: string; title?: string; createdAt?: number; updatedAt?: number };
+type StoredMessage = {
+  role?: "user" | "assistant" | "error";
+  text?: string;
+  createdAt?: number;
+  seq?: number;
+  model?: string;
+  sources?: { title?: string; url?: string }[];
+  clientNonce?: string;
+};
+
+const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
+
+function colorFor(id: string): string {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return BOT_COLORS.length ? BOT_COLORS[h % BOT_COLORS.length]! : "#6C5CE7";
+}
+
+const modelIdOf = (bot: StoredBot) => bot.model || DEFAULT_MODEL;
+
+async function readBots(uid: string): Promise<Record<string, StoredBot>> {
+  return ((await get(dbRef("jolts", uid))).val() as Record<string, StoredBot> | null) ?? {};
+}
+async function readBot(uid: string, botId: string): Promise<StoredBot> {
+  const value = (await get(dbRef("jolts", uid, botId))).val() as StoredBot | null;
+  if (!value) throw new RpcFailure(404, "That bot no longer exists.", "NOT_FOUND");
+  return value;
+}
+
+function toBot(uid: string, id: string, bot: StoredBot) {
+  const rk = bot.rk ?? {};
+  const str = (key: string, fallback: string) => (typeof rk[key] === "string" ? (rk[key] as string) : fallback);
+  const bool = (key: string, fallback: boolean) => (typeof rk[key] === "boolean" ? (rk[key] as boolean) : fallback);
+  return {
+    id,
+    spaceId: spaceIdFor(uid),
+    ownerId: uid,
+    name: bot.name || "Bot",
+    title: str("title", ""),
+    description: str("description", ""),
+    instructions: bot.instructions ?? "",
+    color: str("color", colorFor(id)),
+    avatarSet: (rk.avatarSet as string | undefined) ?? "organic",
+    notifyOnFinish: bool("notifyOnFinish", true),
+    muted: bool("muted", false),
+    pinned: bool("pinned", false),
+    sectionId: null,
+    archivedAt: typeof rk.archivedAt === "string" ? rk.archivedAt : null,
+    unread: false,
+    snoozedUntil: null,
+    parentBotId: null,
+    memoryScope: null,
+    threadId: str("threadId", `pending-${id}`),
+    preview: str("preview", ""),
+    status: "idle",
+    threadStatus: "idle",
+    runErrorId: null,
+    computerMode: "team",
+    updatedAt: iso(bot.updatedAt),
+    createdAt: iso(bot.createdAt),
+    voiceId: null,
+    autoSpeak: false,
+    modelProvider: bot.model ? GROQ_PROVIDER : null,
+    modelId: bot.model ? bot.model : null,
+    modelCredentialId: null,
+    thinkingLevel: null,
+    teamChatAmbientEnabled: false,
+    teamChatRules: "",
+    crossSpaceCommunication: false,
+    dailyCheckIns: false,
+    isPrimary: false,
+    proactiveEnabled: false,
+    canBePrimary: false,
+    fleetManagement: false,
+    replyMode: "chat",
+    conversationMode: "shared",
+    access: "space",
+    canChangeConversationMode: false,
+    canEdit: true,
+    canManageAccess: false,
+    disabledBuiltinTools: [],
+    webhookConfigured: false,
+    spawnKey: null,
+    incomingCall: null,
+    meetingsEnabled: false,
+    meetingVoiceAvailable: false,
+  };
+}
+
+async function listBots(uid: string, archived = false) {
+  const bots = await readBots(uid);
+  return Object.entries(bots)
+    .map(([id, bot]) => toBot(uid, id, bot))
+    .filter((bot) => (archived ? bot.archivedAt !== null : bot.archivedAt === null))
+    .sort((a, b) => (a.pinned === b.pinned ? b.updatedAt.localeCompare(a.updatedAt) : a.pinned ? -1 : 1));
+}
+
+/** The bot's chat in the original app is one thread; jolts keeps it as the bot's newest chat. */
+async function mainChatId(uid: string, botId: string, bot?: StoredBot): Promise<string> {
+  const stored = bot ?? (await readBot(uid, botId));
+  const known = stored.rk?.threadId;
+  if (typeof known === "string" && known) return known;
+  const chats = ((await get(dbRef("chats", uid))).val() as Record<string, StoredChat> | null) ?? {};
+  const newest = Object.entries(chats)
+    .filter(([, chat]) => chat.botId === botId)
+    .sort(([, a], [, b]) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]?.[0];
+  let chatId = newest;
+  if (!chatId) {
+    const now = Date.now();
+    const created = push(dbRef("chats", uid));
+    await set(created, { botId, title: "New chat", createdAt: now, updatedAt: now });
+    chatId = created.key as string;
+  }
+  await update(dbRef("jolts", uid, botId), { "rk/threadId": chatId });
+  return chatId;
+}
+
+function blocksFor(message: StoredMessage) {
+  let text = message.text ?? "";
+  if (message.role === "error") text = `⚠️ ${text}`;
+  const sources = (message.sources ?? []).filter((s) => s?.url);
+  if (sources.length) text += `\n\nSources:\n${sources.map((s) => `- [${s.title || s.url}](${s.url})`).join("\n")}`;
+  return [{ kind: "text", text }];
+}
+
+function toMessage(threadId: string, botId: string, id: string, message: StoredMessage) {
+  const seq = typeof message.seq === "number" ? message.seq : (message.createdAt ?? 0);
+  return {
+    id,
+    threadId,
+    seq: Math.max(0, Math.floor(seq)),
+    role: message.role === "user" ? "user" : "bot",
+    blocks: blocksFor(message),
+    ...(message.role === "user" ? {} : { botId }),
+    ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}),
+    createdAt: iso(message.createdAt),
+  };
+}
+
+async function readMessages(uid: string, chatId: string) {
+  const value = ((await get(dbRef("messages", uid, chatId))).val() as Record<string, StoredMessage> | null) ?? {};
+  return Object.entries(value)
+    .sort(([, a], [, b]) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+    .slice(-200);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Live thread events (the original app subscribes to threads/subscribe as server-sent events)
+
+let lastSeq = 0;
+/** Event and message sequence numbers: increasing, and above every stored message's time. */
+function nextSeq(): number {
+  lastSeq = Math.max(lastSeq + 1, Date.now());
+  return lastSeq;
+}
+
+type ThreadEvent = {
+  id: string;
+  spaceId: string;
+  threadId: string;
+  botId: string;
+  seq: number;
+  type: string;
+  runId?: string;
+  createdAt: string;
+  payload: Record<string, unknown>;
+};
+type FeedEvent = { seq: number } & Record<string, unknown>;
+type Feed = { events: FeedEvent[]; listeners: Set<(event: FeedEvent) => void> };
+const ROSTER = "__roster__";
+const feeds = new Map<string, Feed>();
+const feedFor = (threadId: string) => {
+  let feed = feeds.get(threadId);
+  if (!feed) {
+    feed = { events: [], listeners: new Set() };
+    feeds.set(threadId, feed);
+  }
+  return feed;
+};
+function emit(uid: string, botId: string, threadId: string, type: string, payload: Record<string, unknown>, runId?: string) {
+  const seq = nextSeq();
+  const event: ThreadEvent = {
+    id: `evt-${seq}`,
+    spaceId: spaceIdFor(uid),
+    threadId,
+    botId,
+    seq,
+    type,
+    ...(runId ? { runId } : {}),
+    createdAt: new Date().toISOString(),
+    payload,
+  };
+  const feed = feedFor(threadId);
+  feed.events.push(event);
+  if (feed.events.length > 400) feed.events.splice(0, feed.events.length - 400);
+  for (const listener of feed.listeners) listener(event);
+  if (type === "thread.message.created" || type === "run.completed" || type === "thread.cleared") emitRoster(true);
+  return event;
+}
+
+/** Tells the inbox to read the chat list again (the original app's roster signal). */
+function emitRoster(chatOnly = false) {
+  const seq = nextSeq();
+  const event: FeedEvent = { seq, type: "roster", chatOnly, cursor: String(seq) };
+  const feed = feedFor(ROSTER);
+  feed.events.push(event);
+  if (feed.events.length > 50) feed.events.splice(0, feed.events.length - 50);
+  for (const listener of feed.listeners) listener(event);
+}
+
+function eventStream(url: string, threadId: string | null, cursor: number, signal?: AbortSignal | null): Response {
+  const queue: Uint8Array[] = [];
+  let wake: (() => void) | null = null;
+  let closed = false;
+  const push = (text: string) => {
+    queue.push(encoder.encode(text));
+    wake?.();
+  };
+  const feed = threadId ? feedFor(threadId) : null;
+  const listener = (event: FeedEvent) => push(`event: message\ndata: ${JSON.stringify({ json: event })}\n\n`);
+  if (feed) {
+    for (const event of feed.events) if (event.seq > cursor) listener(event);
+    feed.listeners.add(listener);
+  }
+  // Comment frames keep the app's idle timer from reconnecting a quiet chat.
+  const keepAlive = setInterval(() => push(": keep-alive\n\n"), 20_000);
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(keepAlive);
+    feed?.listeners.delete(listener);
+    wake?.();
+  };
+  signal?.addEventListener("abort", close, { once: true });
+  return makeResponse(
+    url,
+    200,
+    {
+      next: async () => {
+        for (;;) {
+          if (queue.length) return queue.shift()!;
+          if (closed) return null;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = null;
+        }
+      },
+      cancel: close,
+    },
+    { "content-type": "text/event-stream" },
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sending: save the user's message, stream the bot's reply from Groq into the live feed, save it.
+
+function systemPrompt(bot: StoredBot): string {
+  const parts = [`You are ${bot.name || "a jolts bot"}, an AI teammate in the jolts app.`];
+  const description = typeof bot.rk?.description === "string" ? bot.rk.description.trim() : "";
+  if (description) parts.push(`About you:\n${description}`);
+  if (bot.instructions?.trim()) parts.push(`Instructions:\n${bot.instructions.trim()}`);
+  if (bot.memory?.trim()) parts.push(`What you remember about the user:\n${bot.memory.trim()}`);
+  return parts.join("\n\n");
+}
+
+const replying = new Set<string>();
+
+async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+  if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
+  const text = input.text?.trim() ?? "";
+  if (!text) throw new RpcFailure(400, input.artifactIds?.length ? "Attachments aren't available in jolts yet." : "Write a message first.", "BAD_REQUEST");
+  const botId = input.botId;
+  const bot = await readBot(uid, botId);
+  const chatId = await mainChatId(uid, botId, bot);
+  const history = await readMessages(uid, chatId);
+  const now = Date.now();
+  const userRef = push(dbRef("messages", uid, chatId));
+  const userSeq = nextSeq();
+  await set(userRef, {
+    role: "user",
+    text,
+    createdAt: now,
+    seq: userSeq,
+    ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+  });
+  const chatUpdate: Record<string, unknown> = { updatedAt: now };
+  if (!history.some(([, m]) => m.role === "user")) chatUpdate.title = text.slice(0, 60);
+  await update(dbRef("chats", uid, chatId), chatUpdate);
+  await update(dbRef("jolts", uid, botId), { updatedAt: now, "rk/preview": text.slice(0, 200) });
+  emit(uid, botId, chatId, "thread.message.created", {
+    messageId: userRef.key,
+    role: "user",
+    seq: userSeq,
+    blocks: [{ kind: "text", text }],
+    userId: uid,
+    ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+  });
+  const runId = `run-${userSeq}`;
+  const turns: ChatTurn[] = [
+    { role: "system", content: systemPrompt(bot) },
+    ...history
+      .filter(([, m]) => m.role === "user" || m.role === "assistant")
+      .slice(-30)
+      .map(([, m]) => ({ role: m.role as "user" | "assistant", content: m.text ?? "" })),
+    { role: "user", content: text },
+  ];
+  void reply(uid, botId, chatId, bot, turns, runId);
+  return { seq: userSeq, runId, taskId: runId };
+}
+
+async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string) {
+  replying.add(chatId);
+  const startedAt = new Date().toISOString();
+  emit(uid, botId, chatId, "run.started", { trigger: "user", runCreatedAt: startedAt, userId: uid }, runId);
+  const replyRef = push(dbRef("messages", uid, chatId));
+  const messageId = replyRef.key as string;
+  const replySeq = nextSeq();
+  let lastShown = "";
+  let lastEmit = 0;
+  const show = (text: string, force = false) => {
+    if (!text || text === lastShown) return;
+    const at = Date.now();
+    if (!force && at - lastEmit < 80) return;
+    const first = lastEmit === 0;
+    lastShown = text;
+    lastEmit = at;
+    emit(uid, botId, chatId, first ? "thread.message.created" : "thread.message.updated", {
+      messageId,
+      role: "bot",
+      seq: replySeq,
+      blocks: [{ kind: "text", text }],
+    }, runId);
+  };
+  let saved: StoredMessage;
+  try {
+    const result = await groqReply(modelIdOf(bot), turns, (partial) => show(partial));
+    saved = {
+      role: "assistant",
+      text: result.text,
+      createdAt: Date.now(),
+      seq: replySeq,
+      model: result.model,
+      ...(result.sources.length ? { sources: result.sources } : {}),
+    };
+  } catch (error) {
+    saved = {
+      role: "error",
+      text: error instanceof Error && error.message ? error.message : "The reply failed.",
+      createdAt: Date.now(),
+      seq: replySeq,
+    };
+  }
+  try {
+    await set(replyRef, saved);
+    await update(dbRef("chats", uid, chatId), { updatedAt: Date.now() });
+    await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": (saved.text ?? "").slice(0, 200) });
+  } catch {
+    // The reply still shows in this session; it just was not saved.
+  }
+  emit(uid, botId, chatId, "thread.message.created", { messageId, role: "bot", seq: replySeq, blocks: blocksFor(saved) }, runId);
+  emit(uid, botId, chatId, "run.completed", { trigger: "user", runCreatedAt: startedAt, completedAt: new Date().toISOString() }, runId);
+  replying.delete(chatId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Procedures
+
+type Input = Record<string, unknown>;
+const s = (value: unknown) => (typeof value === "string" ? value : undefined);
+
+async function me(user: User) {
+  const uid = user.uid;
+  return {
+    meetingsEnabled: false,
+    labs: [],
+    labsAvailable: [],
+    ticketBoardEnabled: false,
+    phoneCallsEnabled: false,
+    navLinks: [],
+    userId: uid,
+    email: user.email ?? `${uid}@users.jolts.local`,
+    name: displayName(user),
+    spaceId: spaceIdFor(uid),
+    isDeploymentOwner: false,
+    isAdmin: false,
+    needsModel: false,
+    starterCredits: false,
+    defaultProvider: GROQ_PROVIDER,
+    defaultModel: DEFAULT_MODEL,
+    defaultCredentialId: null,
+    hostCredentialProvider: GROQ_PROVIDER,
+    hostCredentialSource: "jolts",
+    computerHost: null,
+    canChooseHostComputer: false,
+    sandboxProvider: "none",
+    computerSettingsEnabled: false,
+    templateSharingEnabled: false,
+    mcpStdioEnabled: false,
+    avatarStyle: "organic",
+    botAvatarSet: "organic",
+    timezone: null,
+    billingEnabled: false,
+    needsSignupSurvey: false,
+    onboardingWalkthrough: false,
+    paymentWalletProvider: null,
+    accountCreatedAt: user.metadata.creationTime ? new Date(user.metadata.creationTime).toISOString() : undefined,
+    dismissedChangelogIds: [],
+  };
+}
+
+async function spacesList(user: User) {
+  const bots = await listBots(user.uid);
+  const id = spaceIdFor(user.uid);
+  const spaceBots = bots.map((b) => ({
+    id: b.id,
+    spaceId: b.spaceId,
+    name: b.name,
+    title: b.title,
+    color: b.color,
+    avatarSet: b.avatarSet,
+    notifyOnFinish: b.notifyOnFinish,
+    muted: b.muted,
+    pinned: b.pinned,
+    sectionId: null,
+    unread: false,
+    snoozedUntil: null,
+    parentBotId: null,
+    preview: b.preview,
+    status: b.status,
+    threadStatus: b.threadStatus,
+    runErrorId: null,
+    updatedAt: b.updatedAt,
+    conversationMode: b.conversationMode,
+    access: b.access,
+    canEdit: true,
+    canManageAccess: false,
+    isPrimary: false,
+  }));
+  return {
+    current: { id, name: "jolts", bots, groups: [], externalConversations: [], botSections: [] },
+    spaces: [
+      {
+        id,
+        name: "jolts",
+        isDefault: true,
+        hasContent: bots.length > 0,
+        canRename: false,
+        canDelete: false,
+        shared: false,
+        hasGuests: false,
+        inHomeOrganization: true,
+        botCount: bots.length,
+        bots: spaceBots,
+        groups: [],
+        externalConversations: [],
+        botSections: [],
+      },
+    ],
+    firstBotDue: false,
+  };
+}
+
+const BOT_SETTING_KEYS = [
+  "description",
+  "title",
+  "color",
+  "avatarSet",
+  "notifyOnFinish",
+  "muted",
+  "pinned",
+] as const;
+
+async function createBot(uid: string, input: Input) {
+  const name = s(input.name)?.trim();
+  if (!name) throw new RpcFailure(400, "Give the bot a name.", "BAD_REQUEST");
+  const now = Date.now();
+  const id = s(input.id) && /^c[a-z0-9]{24}$/.test(s(input.id)!) ? s(input.id)! : (push(dbRef("jolts", uid)).key as string);
+  const rk: Record<string, unknown> = {};
+  for (const key of BOT_SETTING_KEYS) if (input[key] !== undefined) rk[key] = input[key];
+  const stored: StoredBot = {
+    name,
+    instructions: s(input.instructions) ?? "",
+    model: DEFAULT_MODEL,
+    memory: "",
+    createdAt: now,
+    updatedAt: now,
+    rk,
+  };
+  await set(dbRef("jolts", uid, id), stored);
+  await mainChatId(uid, id, stored);
+  return toBot(uid, id, await readBot(uid, id));
+}
+
+async function updateBot(uid: string, input: Input) {
+  const botId = s(input.botId);
+  if (!botId) throw new RpcFailure(400, "Missing bot.", "BAD_REQUEST");
+  await readBot(uid, botId);
+  const changes: Record<string, unknown> = { updatedAt: Date.now() };
+  if (s(input.name)?.trim()) changes.name = s(input.name)!.trim();
+  if (typeof input.instructions === "string") changes.instructions = input.instructions;
+  if (input.modelId !== undefined) {
+    const modelId = s(input.modelId);
+    const provider = s(input.modelProvider);
+    if (modelId && provider && provider !== GROQ_PROVIDER) throw notAvailable();
+    changes.model = modelId || DEFAULT_MODEL;
+  }
+  for (const key of BOT_SETTING_KEYS) if (input[key] !== undefined) changes[`rk/${key}`] = input[key];
+  await update(dbRef("jolts", uid, botId), changes);
+  return toBot(uid, botId, await readBot(uid, botId));
+}
+
+async function deleteBot(uid: string, botId: string) {
+  const chats = ((await get(dbRef("chats", uid))).val() as Record<string, StoredChat> | null) ?? {};
+  const updates: Record<string, null> = { [dbPath("jolts", uid, botId)]: null };
+  for (const [chatId, chat] of Object.entries(chats)) {
+    if (chat.botId !== botId) continue;
+    updates[dbPath("chats", uid, chatId)] = null;
+    updates[dbPath("messages", uid, chatId)] = null;
+  }
+  await update(ref(firebaseDb()), updates);
+}
+
+async function threadSnapshot(uid: string, input: Input) {
+  const botId = s(input.botId);
+  if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+  const threadId = await mainChatId(uid, botId);
+  const cursor = nextSeq();
+  const messages = (await readMessages(uid, threadId)).map(([id, m]) => toMessage(threadId, botId, id, m));
+  return { threadId, spaceId: spaceIdFor(uid), cursor, messages, olderCursor: null, botId, run: null, activeRuns: [] };
+}
+
+const memoryDoc = (botId: string, bot: StoredBot) => ({
+  id: `memory-${botId}`,
+  scope: "bot",
+  botId,
+  path: "memory.md",
+  content: bot.memory ?? "",
+  revision: Math.max(1, Math.floor((bot.updatedAt ?? 1) / 1000)),
+  updatedAt: iso(bot.updatedAt),
+});
+
+const MODEL_CATALOG = MODEL_CHOICES.map((choice) => ({
+  provider: GROQ_PROVIDER,
+  providerName: "Groq",
+  id: choice.id,
+  label: choice.label,
+  billing: "Included in jolts",
+  auth: "api-key",
+  recommended: choice.id === DEFAULT_MODEL,
+  credentialIds: [GROQ_CREDENTIAL],
+  managed: true,
+  images: false,
+}));
+
+/** Reads that have an honest empty answer: nothing of that kind exists in jolts. */
+const EMPTY_READ =
+  /^(list|listArchived|listSpace|listForMentions|status|catalog|pins|sideChats|suggestions|activity|upcoming|templates|credentials|backups|summary|limits|overrides|providers|providerConfig|pending|nativeCalendarPending|emailAddresses|cart|replies|get|forRole|role|media|budget|recent|search|query|exists|updates|templateShares|connections|devices|sessions)$/;
+
+/** Bookkeeping calls with nothing to record in jolts; answering them empty changes no data. */
+const NO_OP = new Set([
+  "preferences/update",
+  "preferences/adoptTimezone",
+  "threads/markRead",
+  "threads/markUnread",
+  "notifications/registerPush",
+  "notifications/registerCallPush",
+  "notifications/registerWorkActivityStarts",
+  "notifications/followWorkActivity",
+  "onboarding/appConnected",
+  "aiConsent/allow",
+  "aiConsent/decline",
+]);
+
+type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
+function outputSchema(proc: string): Schema | null {
+  let node: unknown = appContract;
+  for (const part of proc.split("/")) node = (node as Record<string, unknown> | undefined)?.[part];
+  const orpc = (node as { "~orpc"?: { outputSchema?: Schema } } | undefined)?.["~orpc"];
+  return orpc?.outputSchema ?? null;
+}
+type JsonSchema = {
+  type?: string | string[];
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  enum?: unknown[];
+  const?: unknown;
+  minimum?: number;
+  exclusiveMinimum?: number;
+  format?: string;
+  default?: unknown;
+};
+/** The plainest value a JSON schema allows: off, empty, none. */
+function plainest(schema: JsonSchema | undefined, depth = 0): unknown {
+  if (!schema || depth > 12) return null;
+  if (schema.const !== undefined) return schema.const;
+  const options = schema.anyOf ?? schema.oneOf;
+  if (options) {
+    const nullable = options.find((option) => option.type === "null");
+    return nullable ? null : plainest(options[0], depth + 1);
+  }
+  const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
+  if (types.includes("null")) return null;
+  if (schema.default !== undefined) return schema.default;
+  if (schema.enum?.length) return schema.enum[0];
+  switch (types[0]) {
+    case "boolean":
+      return false;
+    case "number":
+    case "integer":
+      return schema.exclusiveMinimum !== undefined
+        ? schema.exclusiveMinimum + 1
+        : Math.max(0, schema.minimum ?? 0);
+    case "string":
+      return schema.format === "date-time" ? new Date().toISOString() : "";
+    case "array":
+      return [];
+    case "object": {
+      const out: Record<string, unknown> = {};
+      for (const key of schema.required ?? []) out[key] = plainest(schema.properties?.[key], depth + 1);
+      return out;
+    }
+    default:
+      return null;
+  }
+}
+function jsonSchemaOf(schema: unknown): JsonSchema | null {
+  try {
+    return z.toJSONSchema(schema as z.ZodType, { unrepresentable: "any", io: "output" }) as JsonSchema;
+  } catch {
+    return null;
+  }
+}
+/** The empty answer the procedure's own contract accepts, if it has one. */
+function emptyAnswer(proc: string): { value: unknown } | null {
+  const schema = outputSchema(proc);
+  if (!schema) return null;
+  const candidates: unknown[] = [[], null, {}, { ok: true }];
+  const json = jsonSchemaOf(schema);
+  if (json) candidates.push(plainest(json));
+  for (const candidate of candidates) {
+    try {
+      if (schema.safeParse(candidate).success) return { value: candidate };
+    } catch {
+      // A schema that cannot judge this candidate is not answered with it.
+    }
+  }
+  return null;
+}
+
+async function callProcedure(proc: string, input: Input, signal?: AbortSignal | null, url = ""): Promise<unknown> {
+  if (proc === "health") return { ok: true };
+  const user = await requireUser();
+  const uid = user.uid;
+  switch (proc) {
+    case "me":
+      return me(user);
+    case "spaces/list":
+      return spacesList(user);
+    case "bots/list":
+      return listBots(uid);
+    case "bots/listArchived":
+      return listBots(uid, true);
+    case "bots/get":
+      return toBot(uid, s(input.botId) ?? "", await readBot(uid, s(input.botId) ?? ""));
+    case "bots/create": {
+      const bot = await createBot(uid, input);
+      emitRoster();
+      return bot;
+    }
+    case "bots/update": {
+      const bot = await updateBot(uid, input);
+      emitRoster();
+      return bot;
+    }
+    case "bots/archive":
+      await readBot(uid, s(input.botId) ?? "-");
+      await update(dbRef("jolts", uid, s(input.botId)!), { "rk/archivedAt": new Date().toISOString(), updatedAt: Date.now() });
+      emitRoster();
+      return { ok: true };
+    case "bots/restore":
+      await update(dbRef("jolts", uid, s(input.botId) ?? "-"), { "rk/archivedAt": null, updatedAt: Date.now() });
+      emitRoster();
+      return { ok: true };
+    case "bots/remove":
+      await deleteBot(uid, s(input.botId) ?? "-");
+      emitRoster();
+      return { ok: true, removedGroupIds: [] };
+    case "bots/removePreview":
+      return [];
+    case "bots/reorder":
+      return { ok: true };
+    case "groups/list":
+    case "groups/listArchived":
+    case "botSections/list":
+      return [];
+    case "groups/exists":
+      return emptyAnswer(proc)?.value ?? { exists: false };
+    case "onboarding/firstBot":
+      return emptyAnswer(proc)?.value ?? null;
+    case "aiConsent/status":
+      return { scope: "jolts", version: "1", recipients: [] };
+    case "threads/get":
+      return threadSnapshot(uid, input);
+    case "threads/head": {
+      const botId = s(input.botId);
+      if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+      return { threadId: await mainChatId(uid, botId), cursor: nextSeq() };
+    }
+    case "threads/messages": {
+      const snapshot = await threadSnapshot(uid, input);
+      // Everything is in the first page; nothing older to load.
+      return input.before !== undefined
+        ? { threadId: snapshot.threadId, messages: [], olderCursor: null }
+        : { threadId: snapshot.threadId, messages: snapshot.messages, olderCursor: null };
+    }
+    case "threads/send":
+      return sendToBot(uid, input);
+    case "threads/clear": {
+      const botId = s(input.botId);
+      if (!botId) throw notAvailable();
+      const chatId = await mainChatId(uid, botId);
+      await remove(dbRef("messages", uid, chatId));
+      await update(dbRef("jolts", uid, botId), { "rk/preview": "", updatedAt: Date.now() });
+      emit(uid, botId, chatId, "thread.cleared", {});
+      return emptyAnswer(proc)?.value ?? { ok: true };
+    }
+    case "threads/subscribe": {
+      // Answered as a stream by the transport; reaching here means a plain call.
+      throw notAvailable();
+    }
+    case "memory/list": {
+      const botId = s(input.botId);
+      if (!botId) return [];
+      return [memoryDoc(botId, await readBot(uid, botId))];
+    }
+    case "memory/update": {
+      const documentId = s(input.documentId) ?? "";
+      if (!documentId.startsWith("memory-")) throw notAvailable();
+      const botId = documentId.slice("memory-".length);
+      await update(dbRef("jolts", uid, botId), { memory: s(input.content) ?? "", updatedAt: Date.now() });
+      return memoryDoc(botId, await readBot(uid, botId));
+    }
+    case "memory/remove": {
+      const documentId = s(input.documentId) ?? "";
+      if (!documentId.startsWith("memory-")) throw notAvailable();
+      await update(dbRef("jolts", uid, documentId.slice("memory-".length)), { memory: "", updatedAt: Date.now() });
+      return { ok: true };
+    }
+    case "models/list":
+      return MODEL_CATALOG;
+    case "models/credentials":
+      return [{ id: GROQ_CREDENTIAL, provider: GROQ_PROVIDER, label: "Groq", hasKey: true, isDefault: true, modelId: DEFAULT_MODEL }];
+  }
+  if (NO_OP.has(proc) || proc.startsWith("analytics/")) {
+    const empty = emptyAnswer(proc);
+    if (empty) return empty.value;
+  }
+  const last = proc.split("/").pop() ?? "";
+  if (EMPTY_READ.test(last)) {
+    const empty = emptyAnswer(proc);
+    if (empty) return empty.value;
+  }
+  void signal;
+  void url;
+  throw notAvailable();
+}
+
+// ---------------------------------------------------------------------------------------------
+// better-auth endpoints the sign-in, account and sign-out screens call
+
+async function authRoute(path: string, body: Input, url: string): Promise<Response> {
+  const auth = firebaseAuth();
+  const ok = (value: unknown, headers?: Record<string, string>) => jsonResponse(url, 200, value, headers);
+  const fail = (status: number, message: string, code = "JOLTS_AUTH") => jsonResponse(url, status, { code, message });
+  const session = (user: User) => {
+    const token = tokenFor(user);
+    return ok(
+      {
+        token,
+        user: { id: user.uid, email: user.email, name: displayName(user), emailVerified: user.emailVerified },
+        session: { token, userId: user.uid, expiresAt: new Date(Date.now() + 365 * 864e5).toISOString() },
+      },
+      { "set-auth-token": token },
+    );
+  };
+  try {
+    switch (path) {
+      case "capabilities":
+        return ok({
+          sso: null,
+          providers: [],
+          passwordAuth: true,
+          passwordReset: true,
+          resetUrl: null,
+          emailCode: false,
+          phonePairing: false,
+          registrationOpen: true,
+          firstAccountSetup: false,
+          billing: false,
+          passkeyRpId: null,
+          nativePasskeys: { ios: false, android: false },
+          passkeySignInUrl: null,
+          crispWebsiteId: null,
+        });
+      case "sign-in/email": {
+        const credential = await signInWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+        return session(credential.user);
+      }
+      case "sign-up/email": {
+        const credential = await createUserWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+        const name = String(body.name ?? "").trim();
+        if (name) await updateProfile(credential.user, { displayName: name }).catch(() => undefined);
+        await update(dbRef("users", credential.user.uid), {
+          email: credential.user.email ?? "",
+          lastSignIn: serverTimestamp(),
+        }).catch(() => undefined);
+        return session(credential.user);
+      }
+      case "get-session": {
+        const user = await currentUser();
+        if (!user) return ok(null);
+        return ok({
+          session: { token: tokenFor(user), userId: user.uid, expiresAt: new Date(Date.now() + 365 * 864e5).toISOString() },
+          user: { id: user.uid, email: user.email, name: displayName(user), emailVerified: user.emailVerified },
+        });
+      }
+      case "sign-out":
+        await signOut(auth).catch(() => undefined);
+        return ok({ success: true });
+      case "request-password-reset":
+      case "forget-password":
+        await sendPasswordResetEmail(auth, String(body.email ?? "").trim()).catch(() => undefined);
+        return ok({ status: true });
+      case "update-user": {
+        const user = await currentUser();
+        if (!user) return fail(401, "Sign in again", "UNAUTHORIZED");
+        if (typeof body.name === "string" && body.name.trim()) await updateProfile(user, { displayName: body.name.trim() });
+        return ok({ status: true });
+      }
+      case "account-security":
+        return ok({
+          hasPassword: true,
+          passwordChangeEnabled: false,
+          freshOidcAuth: false,
+          ssoLinked: false,
+          emailDeletion: false,
+          sso: null,
+        });
+      default:
+        return fail(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+    }
+  } catch (error) {
+    return fail(400, authErrorText(error));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transport
+
+function urlOf(input: Parameters<typeof fetch>[0]): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url;
+}
+
+async function readBody(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Input> {
+  const raw = init?.body ?? (typeof input === "object" && !(input instanceof URL) ? await (input as Request).text().catch(() => "") : "");
+  if (typeof raw !== "string" || !raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Input) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Answers a request to JOLTS_API_BASE on the device. */
+export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
+  const url = urlOf(input);
+  const path = url.slice(JOLTS_API_BASE.length).split("?")[0] ?? "";
+  const body = await readBody(input, init);
+  if (path.startsWith("/api/auth/")) return authRoute(path.slice("/api/auth/".length), body, url);
+  if (!path.startsWith("/rpc/")) return jsonResponse(url, 404, { code: "NOT_AVAILABLE", message: NOT_AVAILABLE });
+  const proc = path.slice("/rpc/".length);
+  const rpcInput = (body.json && typeof body.json === "object" ? body.json : {}) as Input;
+  try {
+    if (proc === "threads/subscribe") {
+      const user = await requireUser();
+      const botId = s(rpcInput.botId);
+      if (!botId || rpcInput.groupId || rpcInput.sideThreadId) throw notAvailable();
+      const threadId = await mainChatId(user.uid, botId);
+      const cursor = typeof rpcInput.cursor === "number" ? rpcInput.cursor : -1;
+      return eventStream(url, threadId, cursor, init?.signal);
+    }
+    if (proc === "notifications/subscribe") {
+      await requireUser();
+      return eventStream(url, ROSTER, lastSeq, init?.signal);
+    }
+    if (proc.endsWith("/subscribe") || proc === "spaces/signals" || proc.includes("Signals") || proc.includes("Ticks")) {
+      await requireUser();
+      // Nothing changes on another device's behalf in jolts; the stream stays open and quiet.
+      return eventStream(url, null, -1, init?.signal);
+    }
+    const output = await callProcedure(proc, rpcInput, init?.signal, url);
+    return jsonResponse(url, 200, { json: output });
+  } catch (error) {
+    if (error instanceof RpcFailure) {
+      return jsonResponse(url, error.status, { json: { defined: false, code: error.code, status: error.status, message: error.message } });
+    }
+    const message = error instanceof Error && error.message ? error.message : "Something went wrong.";
+    return jsonResponse(url, 400, { json: { defined: false, code: "BAD_REQUEST", status: 400, message } });
+  }
+}

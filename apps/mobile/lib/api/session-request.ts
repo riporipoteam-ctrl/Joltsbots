@@ -4,6 +4,7 @@ import {
   readBoundedJsonResponse,
   withAbort,
 } from "@rakazo/core";
+import { isJoltsUrl, joltsFetch } from "../jolts/server";
 import { errorText } from "./user-error";
 export const RPC_TIMEOUT_MS = 8000;
 export let clientBuild: { headers: () => Record<string, string>; onUpdateRequired: () => void } = {
@@ -30,7 +31,7 @@ export async function requestAsSession<T>(
     const response = await withAbort(
       // Not fetchServer: it reads the headers configured for the current server, and after
       // a switch those belong to the new one — only the record still carries this server's.
-      fetch(url, {
+      (isJoltsUrl(url) ? joltsFetch : fetch)(url, {
         method: "POST",
         // Reject redirects where supported; native fetch also needs response validation below.
         redirect: "error",

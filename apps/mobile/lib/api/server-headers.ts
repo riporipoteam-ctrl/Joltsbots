@@ -1,5 +1,6 @@
 import { parseServerHeaders } from "@rakazo/contracts";
 import * as SecureStore from "expo-secure-store";
+import { isJoltsUrl, joltsFetch } from "../jolts/server";
 
 const SERVER_HEADERS_KEY = "rakazo.server_headers";
 
@@ -71,6 +72,8 @@ export function fetchServer(
   fetchImpl: typeof fetch = fetch,
 ): ReturnType<typeof fetch> {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  // jolts: the API is answered on the device from Firebase + Groq.
+  if (isJoltsUrl(url)) return joltsFetch(input, init);
   const extra = Object.entries(serverHeadersForUrl(url, apiBase));
   if (extra.length === 0) return fetchImpl(input, init);
   const headers = new Headers(init.headers);

@@ -140,7 +140,7 @@
       "bundleIdentifier": "app.jolts.ios",
       "buildNumber": "1",
       "supportsTablet": true,
-      "icon": "../../packages/ui-tokens/assets/jolts.icon",
+      "icon": "./assets/icon.png",
       "config": {
         "usesNonExemptEncryption": false
       },

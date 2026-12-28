@@ -13,6 +13,9 @@ jobs:
     name: Build jolts.ipa (ad-hoc signed)
     runs-on: xcode-27
     timeout-minutes: 120
+    env:
+      # Placeholder default server; users enter their own jolts server URL in the app.
+      EXPO_PUBLIC_API_URL: https://jolts.example.com
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -54,7 +57,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO archive > "$RUNNER_TEMP/build.log" 2>&1
           rc=$?
           set -e
-          grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | head -60 || true
+          grep -nE "error:|Error:|ARCHIVE (SUCCEEDED|FAILED)|PhaseScriptExecution" "$RUNNER_TEMP/build.log" | head -80 || true
           tail -n 60 "$RUNNER_TEMP/build.log"
           exit $rc
       - name: Package and ad-hoc sign

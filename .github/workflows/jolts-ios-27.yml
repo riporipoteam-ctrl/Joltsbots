@@ -1,5 +1,7 @@
 name: jolts iOS ipa (Xcode 27)
 on:
+  push:
+    branches: [rakazo-27]
   workflow_dispatch:
 permissions:
   contents: write

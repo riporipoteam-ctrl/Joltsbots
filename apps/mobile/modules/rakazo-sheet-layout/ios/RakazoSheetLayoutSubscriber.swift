@@ -13,6 +13,7 @@ public final class RakazoSheetLayoutSubscriber: ExpoAppDelegateSubscriber {
   @available(iOS 27.1, *)
   @MainActor
   private static func configureReactNativeSheets() {
+    #if compiler(>=6.3)
     // Keep sheet modals and nested stacks inside them on horizontal bars on the
     // iPhone Duo outer display. Only add the method when a class has no override
     // of its own, so upstream support takes precedence automatically.
@@ -37,6 +38,7 @@ public final class RakazoSheetLayoutSubscriber: ExpoAppDelegateSubscriber {
         imp_removeBlock(implementation)
       }
     }
+    #endif
   }
 
   @available(iOS 27.1, *)

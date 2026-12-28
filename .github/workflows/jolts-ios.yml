@@ -1,0 +1,73 @@
+name: jolts iOS ipa
+on:
+  push:
+    branches: [rakazo]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: jolts-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    name: Build jolts.ipa (ad-hoc signed)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+        with:
+          filter: "@rakazo/mobile..."
+      - name: Use the newest Xcode
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+      - name: Generate the iOS project
+        run: pnpm --filter @rakazo/mobile exec expo prebuild --platform ios --clean
+        env:
+          CI: "1"
+      - name: Archive for device, signing off
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          workspace="$(ls -d ./*.xcworkspace | head -1)"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          set +e
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/jolts.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO archive > "$RUNNER_TEMP/build.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | head -60 || true
+          tail -n 60 "$RUNNER_TEMP/build.log"
+          exit $rc
+      - name: Package and ad-hoc sign
+        run: |
+          set -euo pipefail
+          app="$(find "$RUNNER_TEMP/jolts.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          mkdir -p out/Payload && cp -R "$app" out/Payload/
+          a="out/Payload/$(basename "$app")"
+          find "$a" \( -name '*.dylib' -o -name '*.framework' -o -name '*.appex' \) | sort -r | while read f; do codesign --force --sign - --timestamp=none "$f" || true; done
+          codesign --force --sign - --timestamp=none --generate-entitlement-der "$a"
+          codesign -dv "$a" 2>&1 | head -5
+          (cd out && zip -qry jolts.ipa Payload && rm -rf Payload && shasum -a 256 jolts.ipa > jolts.ipa.sha256)
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jolts-ios
+          path: out/
+      - name: Publish release jolts-v2-ios
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=jolts-v2-ios
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/jolts.ipa out/jolts.ipa.sha256 --clobber
+          else
+            gh release create "$TAG" out/jolts.ipa out/jolts.ipa.sha256 --target "$GITHUB_SHA" --title "jolts (Rakazo-based) iOS" --notes "Ad-hoc signed ipa built from the rakazo branch."
+          fi

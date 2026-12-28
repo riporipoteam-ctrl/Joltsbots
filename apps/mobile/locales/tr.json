@@ -1,0 +1,11 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "jolts, bir bota gönderilen mesaja fotoğraf ekleyebilmeniz için kamerayı kullanır.",
+    "NSPhotoLibraryUsageDescription": "jolts, bir bota gönderilen mesaja görsel ekleyebilmeniz için fotoğraf arşivinizi kullanır.",
+    "NSPhotoLibraryAddUsageDescription": "jolts, Çıktılar'dan indirdiğiniz fotoğrafları ve videoları fotoğraf arşivinize kaydeder.",
+    "NSLocalNetworkUsageDescription": "jolts, yerel ağınızdaki kendi barındırdığınız jolts sunucusuna bağlanır.",
+    "NSMicrophoneUsageDescription": "jolts, botlarınızla sesli görüşmeler için mikrofonu kullanır.",
+    "NSSpeechRecognitionUsageDescription": "jolts, sesli görüşmeler sırasında konuşmanızı mesajlara dönüştürür.",
+    "NSFaceIDUsageDescription": "jolts'nun Face ID kullanmasına izin verin."
+  }
+}

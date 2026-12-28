@@ -1,0 +1,11 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "jolts usa la fotocamera per permetterti di allegare foto a un messaggio per un bot.",
+    "NSPhotoLibraryUsageDescription": "jolts usa la tua libreria foto per permetterti di allegare immagini a un messaggio per un bot.",
+    "NSPhotoLibraryAddUsageDescription": "jolts salva nella tua libreria foto le foto e i video che scarichi da Artefatti.",
+    "NSLocalNetworkUsageDescription": "jolts si connette a un server jolts self-hosted sulla tua rete locale.",
+    "NSMicrophoneUsageDescription": "jolts usa il microfono per le chiamate vocali con i tuoi bot.",
+    "NSSpeechRecognitionUsageDescription": "jolts trasforma ciò che dici in messaggi durante le chiamate vocali.",
+    "NSFaceIDUsageDescription": "Consenti a jolts di accedere ai dati biometrici di Face ID."
+  }
+}

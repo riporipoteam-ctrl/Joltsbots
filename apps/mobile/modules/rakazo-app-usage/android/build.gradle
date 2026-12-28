@@ -1,0 +1,14 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.jolts.iosusage'
+version = '0.1.0'
+
+android {
+  namespace 'app.jolts.iosusage'
+  defaultConfig {
+    versionName '0.1.0'
+  }
+}

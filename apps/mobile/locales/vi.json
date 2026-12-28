@@ -1,0 +1,11 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "jolts dùng camera để bạn đính kèm ảnh vào tin nhắn gửi trợ lý.",
+    "NSPhotoLibraryUsageDescription": "jolts dùng thư viện ảnh để bạn đính kèm ảnh vào tin nhắn gửi trợ lý.",
+    "NSPhotoLibraryAddUsageDescription": "jolts lưu ảnh và video bạn tải từ tác phẩm vào thư viện ảnh của bạn.",
+    "NSLocalNetworkUsageDescription": "jolts kết nối tới máy chủ jolts tự lưu trữ trong mạng nội bộ của bạn.",
+    "NSMicrophoneUsageDescription": "jolts dùng micro khi bạn trò chuyện bằng giọng nói với trợ lý.",
+    "NSSpeechRecognitionUsageDescription": "jolts chuyển lời nói của bạn thành chữ khi trò chuyện bằng giọng nói.",
+    "NSFaceIDUsageDescription": "Cho phép jolts dùng Face ID"
+  }
+}

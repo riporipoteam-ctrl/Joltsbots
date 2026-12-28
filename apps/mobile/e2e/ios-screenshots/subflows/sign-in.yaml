@@ -1,0 +1,30 @@
+appId: app.jolts.ios
+---
+- runFlow: launch-app.yaml
+- runFlow:
+    when:
+      visible: "Sign up for jolts"
+    commands:
+      - tapOn: "Sign in"
+- extendedWaitUntil:
+    visible: "Sign in to jolts"
+    timeout: 15000
+- tapOn: "Email"
+- inputText: ${RAKAZO_ACTIVE_EMAIL}
+- tapOn: "Sign in to jolts"
+- tapOn: "Password"
+- inputText: ${RAKAZO_SCREENSHOT_PASSWORD}
+- pressKey: Enter
+- tapOn:
+    text: "Not Now"
+    optional: true
+- tapOn:
+    text: "Don’t allow"
+    optional: true
+- tapOn:
+    text: "Don't allow"
+    optional: true
+# A new account answers the signup survey before the inbox.
+- extendedWaitUntil:
+    visible: "Account|Settings|.*How did you hear about us.*"
+    timeout: 40000

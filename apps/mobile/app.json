@@ -20,7 +20,12 @@
           }
         }
       ],
-      "expo-router",
+      [
+        "expo-router",
+        {
+          "root": "./jolts-app"
+        }
+      ],
       "expo-secure-store",
       [
         "expo-audio",
@@ -151,8 +156,14 @@
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         },
-        "UIBackgroundModes": ["voip", "audio", "remote-notification"],
-        "NSUserActivityTypes": ["INSendMessageIntent"]
+        "UIBackgroundModes": [
+          "voip",
+          "audio",
+          "remote-notification"
+        ],
+        "NSUserActivityTypes": [
+          "INSendMessageIntent"
+        ]
       },
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true,
@@ -160,7 +171,9 @@
       }
     },
     "android": {
-      "blockedPermissions": ["android.permission.READ_MEDIA_VISUAL_USER_SELECTED"],
+      "blockedPermissions": [
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+      ],
       "package": "app.jolts.ios",
       "versionCode": 10,
       "softwareKeyboardLayoutMode": "resize",
@@ -187,28 +200,36 @@
                   "targetName": "RakazoWatch",
                   "bundleIdentifier": "app.jolts.ios.watchkitapp",
                   "entitlements": {
-                    "com.apple.security.application-groups": ["group.app.jolts.ios"]
+                    "com.apple.security.application-groups": [
+                      "group.app.jolts.ios"
+                    ]
                   }
                 },
                 {
                   "targetName": "RakazoWatchComplications",
                   "bundleIdentifier": "app.jolts.ios.watchkitapp.complications",
                   "entitlements": {
-                    "com.apple.security.application-groups": ["group.app.jolts.ios"]
+                    "com.apple.security.application-groups": [
+                      "group.app.jolts.ios"
+                    ]
                   }
                 },
                 {
                   "targetName": "RakazoWidgets",
                   "bundleIdentifier": "app.jolts.ios.widgets",
                   "entitlements": {
-                    "com.apple.security.application-groups": ["group.app.jolts.ios"]
+                    "com.apple.security.application-groups": [
+                      "group.app.jolts.ios"
+                    ]
                   }
                 },
                 {
                   "targetName": "expo-sharing-extension",
                   "bundleIdentifier": "app.jolts.ios.expo-sharing-extension",
                   "entitlements": {
-                    "com.apple.security.application-groups": ["group.app.jolts.ios"]
+                    "com.apple.security.application-groups": [
+                      "group.app.jolts.ios"
+                    ]
                   }
                 },
                 {
@@ -228,7 +249,8 @@
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/07f7eb04-45e3-47fe-9374-99a2f991131e"
+      "url": "https://u.expo.dev/07f7eb04-45e3-47fe-9374-99a2f991131e",
+      "enabled": false
     }
   }
 }

@@ -118,6 +118,7 @@ allowBuilds:
   koffi: true
   prisma: true
   "@alicloud/openapi-core": false
+  "@firebase/util": false
   "@google/genai": false
   core-js: false
   cpu-features: false

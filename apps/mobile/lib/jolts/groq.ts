@@ -35,7 +35,10 @@ export function normalizeModel(id: string | undefined | null): string {
   return S1_MODEL;
 }
 
-export type ChatTurn = { role: "system" | "user" | "assistant"; content: string };
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+export type ChatTurn = { role: "system" | "user" | "assistant"; content: string | ContentPart[] };
+/** Reads pictures attached to a message. */
+export const VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
 export type Source = { title: string; url: string };
 export type Reply = { text: string; sources: Source[]; model: string };
 
@@ -48,6 +51,7 @@ export function groqKeyConfigured(): boolean {
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
   if (model === WEB_MODEL) return { max_completion_tokens: 2048, tools: [{ type: "browser_search" }] };
+  if (model === VISION_MODEL) return { max_completion_tokens: 2048 };
   if (model.startsWith("qwen/")) {
     return { temperature: 0.6, max_completion_tokens: 2048, top_p: 0.95, reasoning_effort: "default" };
   }
@@ -156,6 +160,7 @@ function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } },
 
 /** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
 function chainFor(model: string): string[] {
+  if (model === VISION_MODEL) return [VISION_MODEL];
   const first = normalizeModel(model);
   const rest = [S1_MODEL, FALLBACK_MODEL, "llama-3.1-8b-instant", S2_MODEL].filter((m) => m !== first);
   return [first, ...rest];

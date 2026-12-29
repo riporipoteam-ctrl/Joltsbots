@@ -15,7 +15,7 @@ import {
 import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
 import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
-import { type ChatTurn, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
+import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
 import { LIMITS, countS2Message } from "./usage";
 import { fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { authErrorText } from "./session";
@@ -453,8 +453,10 @@ const replying = new Set<string>();
 
 async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
   if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
-  const text = input.text?.trim() ?? "";
-  if (!text) throw new RpcFailure(400, input.artifactIds?.length ? "Attachments aren't available in jolts yet." : "Write a message first.", "BAD_REQUEST");
+  const typed = input.text?.trim() ?? "";
+  const files = await readFiles(uid, input.artifactIds ?? []);
+  if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
+  const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
   const botId = input.botId;
   const bot = await readBot(uid, botId);
   const chatId = await mainChatId(uid, botId, bot);
@@ -488,7 +490,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
       .filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo)
       .slice(-30)
       .map(([, m]) => ({ role: m.role as "user" | "assistant", content: m.text ?? "" })),
-    { role: "user", content: text },
+    { role: "user", content: withFiles(typed, files) },
   ];
   void reply(uid, botId, chatId, bot, turns, runId);
   return { seq: userSeq, runId, taskId: runId };
@@ -522,6 +524,77 @@ async function runBotCommands(uid: string, text: string): Promise<string[]> {
   return made;
 }
 
+// Attachments: files are kept with the user's data (Realtime Database, no paid storage needed).
+type StoredFile = { name: string; mimeType: string; data: string; size: number; createdAt: number; botId?: string };
+const MAX_FILE_B64 = 1_400_000; // about 1 MB
+
+async function createArtifact(uid: string, input: Input) {
+  const data = s(input.contentBase64) ?? "";
+  if (data.length > MAX_FILE_B64) throw new RpcFailure(400, "That file is too big. jolts takes files up to about 1 MB.", "BAD_REQUEST");
+  const created = push(dbRef("users", uid, "files"));
+  const file: StoredFile = {
+    name: s(input.name) ?? "file",
+    mimeType: s(input.mimeType) ?? "application/octet-stream",
+    data,
+    size: Math.floor((data.length * 3) / 4),
+    createdAt: Date.now(),
+    ...(s(input.botId) ? { botId: s(input.botId) } : {}),
+  };
+  await set(created, file);
+  return toArtifact(created.key as string, file);
+}
+
+function toArtifact(id: string, file: StoredFile) {
+  return {
+    id,
+    botId: file.botId ?? null,
+    groupId: null,
+    runId: null,
+    name: file.name,
+    description: null,
+    mimeType: file.mimeType,
+    size: file.size,
+    version: 1,
+    createdAt: iso(file.createdAt),
+  };
+}
+
+async function readFiles(uid: string, ids: string[]): Promise<(StoredFile & { id: string })[]> {
+  const out: (StoredFile & { id: string })[] = [];
+  for (const id of ids.slice(0, 6)) {
+    const file = (await get(dbRef("users", uid, "files", id)).catch(() => null))?.val() as StoredFile | null;
+    if (file?.data) out.push({ ...file, id });
+  }
+  return out;
+}
+
+function decodeText(b64: string): string {
+  try {
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return "";
+  }
+}
+
+const TEXTY = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|csv|x-sh|sql))/;
+
+/** The user's turn with attachments: pictures as images, text files inline. */
+function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
+  if (!files.length) return text;
+  const parts: ContentPart[] = [];
+  let body = text;
+  for (const f of files) {
+    if (f.mimeType.startsWith("image/")) parts.push({ type: "image_url", image_url: { url: `data:${f.mimeType};base64,${f.data}` } });
+    else if (TEXTY.test(f.mimeType) || /\.(txt|md|csv|json|js|ts|py|html|css|xml|ya?ml|log)$/i.test(f.name)) {
+      body += `\n\n--- ${f.name} ---\n${decodeText(f.data).slice(0, 30000)}`;
+    } else body += `\n\n[Attached file ${f.name} (${f.mimeType}) can't be read as text.]`;
+  }
+  if (!parts.length) return body;
+  return [{ type: "text", text: body || "What's in this picture?" }, ...parts];
+}
+
 async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
@@ -553,7 +626,18 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       model = S1_MODEL;
       note = `\n\n_You've used your ${LIMITS.s2Monthly} free Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st._`;
     }
-    const result = await groqReply(model, turns, (partial) => show(stripCommands(partial)));
+    const hasImage = turns.some((t) => Array.isArray(t.content) && t.content.some((p) => p.type === "image_url"));
+    let result;
+    if (hasImage) {
+      try {
+        result = await groqReply(VISION_MODEL, turns, (partial) => show(stripCommands(partial)));
+      } catch {
+        const textOnly = turns.map((t) => (Array.isArray(t.content) ? { ...t, content: t.content.map((p) => (p.type === "text" ? p.text : "[An image was attached but could not be viewed right now.]")).join("\n") } : t));
+        result = await groqReply(model, textOnly, (partial) => show(stripCommands(partial)));
+      }
+    } else {
+      result = await groqReply(model, turns, (partial) => show(stripCommands(partial)));
+    }
     const made = await runBotCommands(uid, result.text);
     let text = stripCommands(result.text);
     if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Find it in your bots list.`).join("\n")}`;
@@ -598,6 +682,8 @@ async function me(user: User) {
   const uid = user.uid;
   return {
     meetingsEnabled: false,
+    maxUploadSizeBytes: 1_000_000,
+    maxAttachmentsPerMessage: 6,
     labs: [],
     labsAvailable: [],
     ticketBoardEnabled: false,
@@ -989,6 +1075,8 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     }
     case "threads/send":
       return sendToBot(uid, input);
+    case "artifacts/create":
+      return createArtifact(uid, input);
     case "threads/react": {
       // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
       const botId = s(input.botId);

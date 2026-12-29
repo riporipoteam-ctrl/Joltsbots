@@ -1,7 +1,5 @@
 name: jolts v3 website (GitHub Pages)
 on:
-  push:
-    branches: [jolts-firebase]
   workflow_dispatch:
 permissions:
   contents: write

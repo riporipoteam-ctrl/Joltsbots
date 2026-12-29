@@ -8,8 +8,8 @@ import { openExternalUrl } from "../platform/open-url";
 
 const ASKED_KEY = "rakazo.self-hosted-support-asked";
 // Redirects on the website, so the payment pages can change without an app release.
-const SUPPORTER_URL = "https://rakazo.com/supporter";
-const PRIORITY_SUPPORT_URL = "https://rakazo.com/priority-support";
+const SUPPORTER_URL = "https://riporipoteam-ctrl.github.io/Joltsbots/";
+const PRIORITY_SUPPORT_URL = "https://riporipoteam-ctrl.github.io/Joltsbots/";
 
 let asked = false;
 

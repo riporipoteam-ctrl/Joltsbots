@@ -638,7 +638,7 @@ export const MCP_SOURCE_PRESETS: SourcePreset[] = [
     site: "https://postiz.com",
     url: "https://api.postiz.com/mcp-oauth-dynamic",
     signIn: true,
-    signInOrigins: ["https://app.rakazo.com"],
+    signInOrigins: ["https://riporipoteam-ctrl.github.io/Joltsbots/"],
     restrictedMcpEndpoints: [
       "https://api.postiz.com/mcp-oauth-dynamic",
       "https://mcp.postiz.com/mcp-oauth-dynamic",

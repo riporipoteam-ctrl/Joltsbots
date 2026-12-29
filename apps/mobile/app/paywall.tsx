@@ -74,7 +74,7 @@ type SymbolName = ComponentProps<typeof NativeSymbol>["android"];
 
 /** The free offer set up on the store products. */
 const STORE_TRIAL_DAYS = 7;
-const TERMS_URL = "https://rakazo.com/terms/";
+const TERMS_URL = "https://riporipoteam-ctrl.github.io/Joltsbots/";
 
 // Bots carry the app's only colour, so the paywall's colour is a small crew of them.
 const CREW = [

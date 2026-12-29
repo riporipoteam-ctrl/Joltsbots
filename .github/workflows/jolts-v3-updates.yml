@@ -33,6 +33,17 @@ jobs:
           ls dist
       - name: Build manifests
         run: node scripts/jolts-update-manifest.mjs apps/mobile/dist out jolts-3
+      - name: Export the website into the same branch (served by GitHub Pages at /Joltsbots/web/)
+        working-directory: apps/mobile
+        env:
+          JOLTS_WEB_BASE: /Joltsbots/web
+        run: |
+          set -euo pipefail
+          rm -rf web-dist
+          pnpm exec expo export --platform web --output-dir web-dist || { echo "web export failed"; exit 0; }
+          mkdir -p ../../out/web && cp -R web-dist/. ../../out/web/
+          cp ../../out/web/index.html ../../out/web/404.html
+          touch ../../out/.nojekyll
       - name: Publish to the jolts-updates branch
         run: |
           set -euo pipefail

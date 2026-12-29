@@ -37,7 +37,13 @@ async function bump(uid: string, ...parts: string[]) {
   await runTransaction(usageRef(uid, ...parts), (v) => (typeof v === "number" ? v : 0) + 1).catch(() => undefined);
 }
 
+/** Every reply this week, for the weekly usage bar in Settings. */
+export async function countWeeklyMessage(uid: string): Promise<void> {
+  await bump(uid, "msgWeek", periodKeys().week);
+}
+
 export type UsageStatus = {
+  msgWeekUsed: number;
   s2Used: number;
   voiceDayUsed: number;
   voiceWeekUsed: number;
@@ -45,12 +51,13 @@ export type UsageStatus = {
 
 export async function usageStatus(uid: string): Promise<UsageStatus> {
   const k = periodKeys();
-  const [s2Used, voiceDayUsed, voiceWeekUsed] = await Promise.all([
+  const [msgWeekUsed, s2Used, voiceDayUsed, voiceWeekUsed] = await Promise.all([
+    read(uid, "msgWeek", k.week),
     read(uid, "s2", k.month),
     read(uid, "voiceDay", k.day),
     read(uid, "voiceWeek", k.week),
   ]);
-  return { s2Used, voiceDayUsed, voiceWeekUsed };
+  return { msgWeekUsed, s2Used, voiceDayUsed, voiceWeekUsed };
 }
 
 /** True and counted when an S2 message is still inside the month's free allowance. */

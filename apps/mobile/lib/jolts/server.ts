@@ -16,7 +16,7 @@ import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/d
 import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
-import { LIMITS, countS2Message } from "./usage";
+import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
 import { fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { authErrorText } from "./session";
 
@@ -181,6 +181,7 @@ type StoredMessage = {
   sources?: { title?: string; url?: string }[];
   clientNonce?: string;
   replyTo?: string;
+  botId?: string;
 };
 
 const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
@@ -237,7 +238,7 @@ function toBot(uid: string, id: string, bot: StoredBot) {
     voiceId: null,
     autoSpeak: false,
     modelProvider: GROQ_PROVIDER,
-    modelId: modelIdOf(bot),
+    modelId: modelIdOf(bot) === S2_MODEL ? "jolts-s2" : "jolts-s1",
     modelCredentialId: null,
     thinkingLevel: null,
     teamChatAmbientEnabled: false,
@@ -307,7 +308,7 @@ function toMessage(threadId: string, botId: string, id: string, message: StoredM
     seq: Math.max(0, Math.floor(seq)),
     role: message.role === "user" ? "user" : "bot",
     blocks: blocksFor(message),
-    ...(message.role === "user" ? {} : { botId }),
+    ...(message.role === "user" ? {} : { botId: message.botId ?? botId }),
     ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}),
     ...(message.replyTo ? { replyToMessageId: message.replyTo } : {}),
     createdAt: iso(message.createdAt),
@@ -451,7 +452,141 @@ function systemPrompt(bot: StoredBot): string {
 
 const replying = new Set<string>();
 
+// ---------------------------------------------------------------------------------------------
+// Group chats: several of the user's bots in one conversation. Stored at jolts/users/<uid>/groups.
+
+type StoredGroup = { name: string; botIds: string[]; threadId: string; pinned?: boolean; archivedAt?: string | null; preview?: string; createdAt: number; updatedAt: number };
+
+async function readGroups(uid: string): Promise<Record<string, StoredGroup>> {
+  return ((await get(dbRef("users", uid, "groups")).catch(() => null))?.val() as Record<string, StoredGroup> | null) ?? {};
+}
+async function readGroup(uid: string, groupId: string): Promise<StoredGroup> {
+  const g = (await get(dbRef("users", uid, "groups", groupId))).val() as StoredGroup | null;
+  if (!g) throw new RpcFailure(404, "That group no longer exists.", "NOT_FOUND");
+  return g;
+}
+
+async function toGroup(uid: string, id: string, g: StoredGroup, bots?: Record<string, StoredBot>) {
+  const all = bots ?? (await readBots(uid));
+  return {
+    id,
+    spaceId: spaceIdFor(uid),
+    name: g.name,
+    pinned: Boolean(g.pinned),
+    sectionId: null,
+    archivedAt: g.archivedAt ?? null,
+    members: (g.botIds ?? []).filter((b) => all[b]).map((b) => ({
+      botId: b,
+      name: all[b]!.name || "Bot",
+      color: typeof all[b]!.rk?.color === "string" ? (all[b]!.rk!.color as string) : colorFor(b),
+      avatarSet: (all[b]!.rk?.avatarSet as string | undefined) ?? "organic",
+      status: "idle",
+    })),
+    threadId: g.threadId,
+    preview: g.preview ?? "",
+    unread: false,
+    snoozedUntil: null,
+    muted: false,
+    canDelete: true,
+    updatedAt: iso(g.updatedAt),
+    createdAt: iso(g.createdAt),
+  };
+}
+
+async function listGroups(uid: string, archived = false) {
+  const [groups, bots] = await Promise.all([readGroups(uid), readBots(uid)]);
+  const out = [];
+  for (const [id, g] of Object.entries(groups)) {
+    if (Boolean(g.archivedAt) !== archived) continue;
+    out.push(await toGroup(uid, id, g, bots));
+  }
+  return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+async function createGroup(uid: string, input: Input) {
+  const botIds = Array.isArray(input.botIds) ? (input.botIds as unknown[]).filter((b): b is string => typeof b === "string") : [];
+  if (botIds.length < 2) throw new RpcFailure(400, "Pick at least two bots.", "BAD_REQUEST");
+  const bots = await readBots(uid);
+  const name = s(input.name)?.trim() || botIds.map((b) => bots[b]?.name ?? "Bot").join(", ").slice(0, 80);
+  const now = Date.now();
+  const id = push(dbRef("users", uid, "groups")).key as string;
+  const chat = push(dbRef("chats", uid));
+  await set(chat, { groupId: id, title: name, createdAt: now, updatedAt: now });
+  const g: StoredGroup = { name, botIds, threadId: chat.key as string, createdAt: now, updatedAt: now };
+  await set(dbRef("users", uid, "groups", id), g);
+  emitRoster();
+  return toGroup(uid, id, g, bots);
+}
+
+async function updateGroup(uid: string, input: Input) {
+  const groupId = s(input.groupId) ?? "";
+  await readGroup(uid, groupId);
+  const changes: Record<string, unknown> = { updatedAt: Date.now() };
+  if (s(input.name)?.trim()) changes.name = s(input.name)!.trim();
+  if (Array.isArray(input.botIds)) changes.botIds = input.botIds;
+  if (typeof input.pinned === "boolean") changes.pinned = input.pinned;
+  await update(dbRef("users", uid, "groups", groupId), changes);
+  emitRoster();
+  return toGroup(uid, groupId, await readGroup(uid, groupId));
+}
+
+async function removeGroup(uid: string, groupId: string) {
+  const g = await readGroup(uid, groupId);
+  await update(ref(firebaseDb()), {
+    [dbPath("users", uid, "groups", groupId)]: null,
+    [dbPath("chats", uid, g.threadId)]: null,
+    [dbPath("messages", uid, g.threadId)]: null,
+  });
+  emitRoster();
+}
+
+/** The user wrote in a group: each member bot answers in turn, seeing what the others said. */
+async function sendToGroup(uid: string, input: { groupId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+  const groupId = input.groupId!;
+  const g = await readGroup(uid, groupId);
+  const chatId = g.threadId;
+  const typed = input.text?.trim() ?? "";
+  const files = await readFiles(uid, input.artifactIds ?? []);
+  if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
+  const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
+  const bots = await readBots(uid);
+  const members = (g.botIds ?? []).filter((b) => bots[b]);
+  const now = Date.now();
+  const userRef = push(dbRef("messages", uid, chatId));
+  const userSeq = nextSeq();
+  await set(userRef, { role: "user", text, createdAt: now, seq: userSeq, ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}) });
+  await update(dbRef("users", uid, "groups", groupId), { updatedAt: now, preview: text.slice(0, 200) });
+  emit(uid, members[0] ?? "", chatId, "thread.message.created", {
+    messageId: userRef.key, role: "user", seq: userSeq, blocks: [{ kind: "text", text }], userId: uid,
+    ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+  });
+  // A bot named in the message answers alone; otherwise everyone answers.
+  const named = members.filter((b) => new RegExp(`@?\\b${(bots[b]!.name ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(typed));
+  const speakers = named.length ? named : members;
+  const runId = `run-${userSeq}`;
+  void (async () => {
+    for (const botId of speakers) {
+      const bot = bots[botId]!;
+      const history = await readMessages(uid, chatId);
+      const roster = members.map((b) => bots[b]!.name).join(", ");
+      const turns: ChatTurn[] = [
+        { role: "system", content: `${systemPrompt(bot)}\n\nYou are in a group chat with the user and these bots: ${roster}. Messages from other bots start with their name in brackets. Answer as ${bot.name}, briefly, and add something new instead of repeating the others.` },
+        ...history
+          .filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo)
+          .slice(-30)
+          .map(([, m]) => m.role === "assistant" && m.botId !== botId
+            ? { role: "user" as const, content: `[${bots[m.botId ?? ""]?.name ?? "Bot"}] ${m.text ?? ""}` }
+            : { role: m.role as "user" | "assistant", content: m.text ?? "" }),
+      ];
+      if (files.length) turns[turns.length - 1] = { role: "user", content: withFiles(typed, files) };
+      await reply(uid, botId, chatId, bot, turns, `${runId}-${botId}`, groupId).catch(() => undefined);
+    }
+  })();
+  return { seq: userSeq, runId, taskId: runId };
+}
+
 async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+  if (input.groupId && !input.sideThreadId) return sendToGroup(uid, input);
   if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
   const typed = input.text?.trim() ?? "";
   const files = await readFiles(uid, input.artifactIds ?? []);
@@ -505,12 +640,14 @@ function stripCommands(text: string): string {
 /** Bots creating bots: each create_bot line in a reply becomes a real bot, through the same path as New Bot. */
 async function runBotCommands(uid: string, text: string): Promise<string[]> {
   const made: string[] = [];
+  const taken = new Set(Object.values(await readBots(uid)).map((b) => (b.name ?? "").trim().toLowerCase()));
   for (const match of text.matchAll(COMMAND)) {
     if (made.length >= 3) break;
     try {
       const args = JSON.parse(match[1]!) as { name?: unknown; instructions?: unknown; model?: unknown };
       const name = typeof args.name === "string" ? args.name.trim().slice(0, 40) : "";
-      if (!name) continue;
+      if (!name || taken.has(name.toLowerCase())) continue;
+      taken.add(name.toLowerCase());
       const bot = await createBot(uid, {
         name,
         instructions: typeof args.instructions === "string" ? args.instructions.slice(0, 4000) : "",
@@ -586,7 +723,7 @@ function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
   const parts: ContentPart[] = [];
   let body = text;
   for (const f of files) {
-    if (f.mimeType.startsWith("image/")) parts.push({ type: "image_url", image_url: { url: `data:${f.mimeType};base64,${f.data}` } });
+    if (f.mimeType.startsWith("image/") && parts.length < 3) parts.push({ type: "image_url", image_url: { url: `data:${f.mimeType};base64,${f.data}` } });
     else if (TEXTY.test(f.mimeType) || /\.(txt|md|csv|json|js|ts|py|html|css|xml|ya?ml|log)$/i.test(f.name)) {
       body += `\n\n--- ${f.name} ---\n${decodeText(f.data).slice(0, 30000)}`;
     } else body += `\n\n[Attached file ${f.name} (${f.mimeType}) can't be read as text.]`;
@@ -595,7 +732,7 @@ function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
   return [{ type: "text", text: body || "What's in this picture?" }, ...parts];
 }
 
-async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string) {
+async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
   emit(uid, botId, chatId, "run.started", { trigger: "user", runCreatedAt: startedAt, userId: uid }, runId);
@@ -618,6 +755,16 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       blocks: [{ kind: "text", text }],
     }, runId);
   };
+  // Status words while the model works: Thinking… then Searching… Crafting… Flux reccing…
+  let gotText = false;
+  const statuses = modelIdOf(bot) === S1_MODEL ? ["Thinking…", "Searching…", "Crafting…", "Flux reccing…"] : ["Thinking…", "Crafting…", "Flux reccing…"];
+  const timers = statuses.map((word, i) => setTimeout(() => { if (!gotText) show(`_${word}_`, true); }, i === 0 ? 0 : 1500 * i * i));
+  const showReal = (text: string) => {
+    if (!text) return;
+    gotText = true;
+    show(text);
+  };
+  void countWeeklyMessage(uid);
   let saved: StoredMessage;
   try {
     let model = modelIdOf(bot);
@@ -630,13 +777,13 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     let result;
     if (hasImage) {
       try {
-        result = await groqReply(VISION_MODEL, turns, (partial) => show(stripCommands(partial)));
+        result = await groqReply(`${VISION_MODEL}#vision`, turns, (partial) => showReal(stripCommands(partial)));
       } catch {
         const textOnly = turns.map((t) => (Array.isArray(t.content) ? { ...t, content: t.content.map((p) => (p.type === "text" ? p.text : "[An image was attached but could not be viewed right now.]")).join("\n") } : t));
-        result = await groqReply(model, textOnly, (partial) => show(stripCommands(partial)));
+        result = await groqReply(model, textOnly, (partial) => showReal(stripCommands(partial)));
       }
     } else {
-      result = await groqReply(model, turns, (partial) => show(stripCommands(partial)));
+      result = await groqReply(model, turns, (partial) => showReal(stripCommands(partial)));
     }
     const made = await runBotCommands(uid, result.text);
     let text = stripCommands(result.text);
@@ -645,6 +792,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     text += note;
     saved = {
       role: "assistant",
+      botId,
       text,
       createdAt: Date.now(),
       seq: replySeq,
@@ -659,10 +807,12 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       seq: replySeq,
     };
   }
+  for (const t of timers) clearTimeout(t);
   try {
     await set(replyRef, saved);
     await update(dbRef("chats", uid, chatId), { updatedAt: Date.now() });
-    await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": (saved.text ?? "").slice(0, 200) });
+    if (groupId) await update(dbRef("users", uid, "groups", groupId), { updatedAt: Date.now(), preview: `${bot.name}: ${(saved.text ?? "").slice(0, 180)}` });
+    else await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": (saved.text ?? "").slice(0, 200) });
   } catch {
     // The reply still shows in this session; it just was not saved.
   }
@@ -698,7 +848,7 @@ async function me(user: User) {
     needsModel: false,
     starterCredits: false,
     defaultProvider: GROQ_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
+    defaultModel: "jolts-s1",
     defaultCredentialId: null,
     hostCredentialProvider: GROQ_PROVIDER,
     hostCredentialSource: "jolts",
@@ -722,6 +872,8 @@ async function me(user: User) {
 
 async function spacesList(user: User) {
   const bots = await listBots(user.uid);
+  const groups = await listGroups(user.uid).catch(() => []);
+  const spaceGroups = groups.map(({ archivedAt: _a, threadId: _t, createdAt: _c, ...rest }) => rest);
   const id = spaceIdFor(user.uid);
   const spaceBots = bots.map((b) => ({
     id: b.id,
@@ -749,7 +901,7 @@ async function spacesList(user: User) {
     isPrimary: false,
   }));
   return {
-    current: { id, name: "jolts", bots, groups: [], externalConversations: [], botSections: [] },
+    current: { id, name: "jolts", bots, groups, externalConversations: [], botSections: [] },
     spaces: [
       {
         id,
@@ -763,7 +915,7 @@ async function spacesList(user: User) {
         inHomeOrganization: true,
         botCount: bots.length,
         bots: spaceBots,
-        groups: [],
+        groups: spaceGroups,
         externalConversations: [],
         botSections: [],
       },
@@ -818,7 +970,17 @@ Here's what you can do:
 What should we work on first?`;
 
 /** Creates the user's main bot once, with a welcome message that walks through the app. */
-async function ensureMainBot(uid: string, name: string): Promise<void> {
+const mainBotRuns = new Map<string, Promise<void>>();
+/** One creation at a time per user, so parallel screens never make two main bots. */
+function ensureMainBot(uid: string, name: string): Promise<void> {
+  let run = mainBotRuns.get(uid);
+  if (!run) {
+    run = ensureMainBotOnce(uid, name).finally(() => setTimeout(() => mainBotRuns.delete(uid), 5000));
+    mainBotRuns.set(uid, run);
+  }
+  return run;
+}
+async function ensureMainBotOnce(uid: string, name: string): Promise<void> {
   const marker = dbRef("users", uid, "mainBotId");
   const existing = (await get(marker).catch(() => null))?.val();
   if (typeof existing === "string" && existing) return;
@@ -874,6 +1036,13 @@ async function deleteBot(uid: string, botId: string) {
 }
 
 async function threadSnapshot(uid: string, input: Input) {
+  const groupId = s(input.groupId);
+  if (groupId && !input.sideThreadId) {
+    const g = await readGroup(uid, groupId);
+    const first = g.botIds?.[0] ?? "";
+    const messages = (await readMessages(uid, g.threadId)).map(([id, m]) => toMessage(g.threadId, first, id, m));
+    return { threadId: g.threadId, spaceId: spaceIdFor(uid), cursor: nextSeq(), messages, olderCursor: null, groupId, run: null, activeRuns: [] };
+  }
   const botId = s(input.botId);
   if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
   const threadId = await mainChatId(uid, botId);
@@ -899,7 +1068,7 @@ const MODEL_CATALOG = MODEL_CHOICES.map((choice) => ({
   label: choice.label,
   billing: "Included in jolts",
   auth: "api-key",
-  recommended: choice.id === DEFAULT_MODEL,
+  recommended: choice.id === "jolts-s1",
   credentialIds: [GROQ_CREDENTIAL],
   managed: true,
   images: false,
@@ -1047,11 +1216,31 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     case "bots/reorder":
       return { ok: true };
     case "groups/list":
+      return listGroups(uid);
     case "groups/listArchived":
+      return listGroups(uid, true);
+    case "groups/get":
+      return toGroup(uid, s(input.groupId) ?? "", await readGroup(uid, s(input.groupId) ?? "-"));
+    case "groups/create":
+      return createGroup(uid, input);
+    case "groups/update":
+      return updateGroup(uid, input);
+    case "groups/archive":
+      await update(dbRef("users", uid, "groups", s(input.groupId) ?? "-"), { archivedAt: input.archived === false ? null : new Date().toISOString() });
+      emitRoster();
+      return { ok: true };
+    case "groups/remove":
+    case "groups/delete":
+      await removeGroup(uid, s(input.groupId) ?? "-");
+      return { ok: true };
     case "botSections/list":
       return [];
-    case "groups/exists":
-      return emptyAnswer(proc)?.value ?? { exists: false };
+    case "groups/exists": {
+      const ids = Array.isArray(input.botIds) ? [...(input.botIds as string[])].sort().join(",") : "";
+      const hit = Object.entries(await readGroups(uid)).find(([, g]) => [...(g.botIds ?? [])].sort().join(",") === ids);
+      const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
+      return hit ? { ...base, exists: true, groupId: hit[0] } : { ...base, exists: false };
+    }
     case "onboarding/firstBot":
       return emptyAnswer(proc)?.value ?? null;
     case "spacePolicy/get":
@@ -1062,6 +1251,7 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     case "threads/get":
       return threadSnapshot(uid, input);
     case "threads/head": {
+      if (s(input.groupId) && !input.sideThreadId) return { threadId: (await readGroup(uid, s(input.groupId)!)).threadId, cursor: nextSeq() };
       const botId = s(input.botId);
       if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
       return { threadId: await mainChatId(uid, botId), cursor: nextSeq() };
@@ -1103,6 +1293,12 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       return { ok: true, runIds: [`react-${nextSeq()}`] };
     }
     case "threads/clear": {
+      if (s(input.groupId)) {
+        const g = await readGroup(uid, s(input.groupId)!);
+        await remove(dbRef("messages", uid, g.threadId));
+        emit(uid, g.botIds?.[0] ?? "", g.threadId, "thread.cleared", {});
+        return emptyAnswer(proc)?.value ?? { ok: true };
+      }
       const botId = s(input.botId);
       if (!botId) throw notAvailable();
       const chatId = await mainChatId(uid, botId);
@@ -1143,8 +1339,16 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     }
     case "models/list":
       return MODEL_CATALOG;
+    case "models/addCredential":
+    case "models/createCredential":
+    case "models/updateCredential":
+    case "models/removeCredential":
+    case "models/deleteCredential":
+    case "models/setKey":
+    case "models/disconnect":
+      throw new RpcFailure(403, "jolts models are built in and can't be changed.", "FORBIDDEN");
     case "models/credentials":
-      return [{ id: GROQ_CREDENTIAL, provider: GROQ_PROVIDER, label: "Jolts", hasKey: true, isDefault: true, modelId: DEFAULT_MODEL }];
+      return [{ id: GROQ_CREDENTIAL, provider: GROQ_PROVIDER, label: "Jolts", hasKey: true, isDefault: true, modelId: "jolts-s1" }];
   }
   if (NO_OP.has(proc) || proc.startsWith("analytics/")) {
     const empty = emptyAnswer(proc);
@@ -1290,8 +1494,9 @@ export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: Requ
     if (proc === "threads/subscribe") {
       const user = await requireUser();
       const botId = s(rpcInput.botId);
-      if (!botId || rpcInput.groupId || rpcInput.sideThreadId) throw notAvailable();
-      const threadId = await mainChatId(user.uid, botId);
+      const groupId = s(rpcInput.groupId);
+      if ((!botId && !groupId) || rpcInput.sideThreadId) throw notAvailable();
+      const threadId = groupId ? (await readGroup(user.uid, groupId)).threadId : await mainChatId(user.uid, botId!);
       const cursor = typeof rpcInput.cursor === "number" ? rpcInput.cursor : -1;
       return eventStream(url, threadId, cursor, init?.signal);
     }

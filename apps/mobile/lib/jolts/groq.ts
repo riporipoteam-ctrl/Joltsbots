@@ -17,28 +17,28 @@ export type ModelChoice = { id: string; label: string; web: boolean };
 
 /** Models offered in the bot editor. Provider ids stay internal; users only see Jolts names. */
 export const MODEL_CHOICES: ModelChoice[] = [
-  { id: S1_MODEL, label: "Jolts S1", web: true },
-  { id: S2_MODEL, label: "Jolts S2", web: false },
+  { id: "jolts-s1", label: "Jolts S1", web: true },
+  { id: "jolts-s2", label: "Jolts S2", web: false },
 ];
 
 /** The name a user sees for any stored model id. */
 export function modelLabel(id: string | undefined | null): string {
   if (!id) return "Jolts S1";
-  if (id.startsWith("qwen/")) return "Jolts S2";
+  if (id.startsWith("qwen/") || id === "jolts-s2") return "Jolts S2";
   return "Jolts S1";
 }
 
 /** Old ids (GPT-OSS 120B, plain 20B) now run as S1, which has web search. */
 export function normalizeModel(id: string | undefined | null): string {
   if (!id) return DEFAULT_MODEL;
-  if (id.startsWith("qwen/")) return S2_MODEL;
+  if (id.startsWith("qwen/") || id === "jolts-s2") return S2_MODEL;
   return S1_MODEL;
 }
 
 export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 export type ChatTurn = { role: "system" | "user" | "assistant"; content: string | ContentPart[] };
 /** Reads pictures attached to a message. */
-export const VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
+export const VISION_MODEL = "qwen/qwen3.8-27b";
 export type Source = { title: string; url: string };
 export type Reply = { text: string; sources: Source[]; model: string };
 
@@ -50,18 +50,18 @@ export function groqKeyConfigured(): boolean {
 
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
-  if (model === WEB_MODEL) return { max_completion_tokens: 2048, tools: [{ type: "browser_search" }] };
-  if (model === VISION_MODEL) return { max_completion_tokens: 2048 };
+  if (model === WEB_MODEL) return { max_completion_tokens: 8192, tools: [{ type: "browser_search" }] };
+  if (model === VISION_MODEL) return { max_completion_tokens: 8192 };
   if (model.startsWith("qwen/")) {
-    return { temperature: 0.6, max_completion_tokens: 2048, top_p: 0.95, reasoning_effort: "default" };
+    return { temperature: 0.6, max_completion_tokens: 8192, top_p: 0.95, reasoning_effort: "default" };
   }
-  return { max_completion_tokens: 2048 };
+  return { max_completion_tokens: 8192 };
 }
 
 type ErrorBody = { error?: { message?: string; code?: string } };
 type Delta = { content?: string | null; executed_tools?: unknown[] };
 type Chunk = {
-  choices?: { delta?: Delta; message?: Delta }[];
+  choices?: { delta?: Delta; message?: Delta; finish_reason?: string | null }[];
   x_groq?: { error?: { message?: string } };
 };
 
@@ -106,8 +106,9 @@ export function withoutThinking(text: string): string {
     .trim();
 }
 
-async function readStream(res: Response, onText: (text: string) => void): Promise<{ raw: string; sources: Source[] }> {
+async function readStream(res: Response, onText: (text: string) => void): Promise<{ raw: string; sources: Source[]; finish?: string }> {
   let raw = "";
+  let finish: string | undefined;
   const sources: Source[] = [];
   const seen = new Set<string>();
   let buffer = "";
@@ -123,6 +124,7 @@ async function readStream(res: Response, onText: (text: string) => void): Promis
       return;
     }
     if (chunk.x_groq?.error?.message) throw new GroqError(chunk.x_groq.error.message);
+    if (chunk.choices?.[0]?.finish_reason) finish = chunk.choices[0].finish_reason ?? undefined;
     const delta = chunk.choices?.[0]?.delta ?? chunk.choices?.[0]?.message;
     // Separate reasoning fields (delta.reasoning) are never shown; only content is.
     if (delta?.content) {
@@ -147,7 +149,7 @@ async function readStream(res: Response, onText: (text: string) => void): Promis
     buffer = await res.text();
   }
   for (const line of buffer.split("\n")) handleLine(line);
-  return { raw, sources };
+  return { raw, sources, finish };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -160,7 +162,7 @@ function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } },
 
 /** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
 function chainFor(model: string): string[] {
-  if (model === VISION_MODEL) return [VISION_MODEL];
+  if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL, "meta-models/muse-spark-open"];
   const first = normalizeModel(model);
   const rest = [S1_MODEL, FALLBACK_MODEL, "llama-3.1-8b-instant", S2_MODEL].filter((m) => m !== first);
   return [first, ...rest];
@@ -169,11 +171,33 @@ function chainFor(model: string): string[] {
 const FRIENDLY_BUSY = "Jolts is extra busy right now. Give it a few seconds and send that again.";
 
 /** Streams the reply; onText gets the visible text so far. Retries rate limits and falls back across models. */
+/** Replies, and keeps going when a long answer hits the length cap (up to 3 more parts). */
 export async function groqReply(
   model: string,
   messages: ChatTurn[],
   onText: (text: string) => void = () => undefined,
 ): Promise<Reply> {
+  let total = "";
+  let sources: Source[] = [];
+  let used = model;
+  let turns = messages;
+  for (let part = 0; part < 4; part++) {
+    const prefix = total;
+    const r = await replyOnce(used, turns, (t) => onText(prefix ? `${prefix}${t}` : t));
+    total = prefix ? `${prefix}${r.text}` : r.text;
+    sources = [...sources, ...r.sources].slice(0, 8);
+    used = r.model === VISION_MODEL && model.endsWith("#vision") ? model : r.model;
+    if (r.finish !== "length") break;
+    turns = [...messages, { role: "assistant", content: total }, { role: "user", content: "Continue exactly where you stopped. Do not repeat anything." }];
+  }
+  return { text: total, sources, model: used.replace("#vision", "") };
+}
+
+async function replyOnce(
+  model: string,
+  messages: ChatTurn[],
+  onText: (text: string) => void,
+): Promise<Reply & { finish?: string }> {
   let lastError = "";
   for (const used of chainFor(model || DEFAULT_MODEL)) {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -188,9 +212,9 @@ export async function groqReply(
       }
       if (res.ok) {
         try {
-          const { raw, sources } = await readStream(res as unknown as Response, onText);
+          const { raw, sources, finish } = await readStream(res as unknown as Response, onText);
           const text = withoutThinking(raw);
-          if (text) return { text, sources, model: used };
+          if (text) return { text, sources, model: used, finish };
           lastError = "empty";
           break;
         } catch (e) {
@@ -214,7 +238,7 @@ export async function groqReply(
       }
       if (res.status === 400) {
         // A model that rejects a setting or tool gets the plain request once.
-        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: 2048 }).catch(() => null);
+        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: 8192 }).catch(() => null);
         if (plain?.ok) {
           const { raw, sources } = await readStream(plain as unknown as Response, onText);
           const text = withoutThinking(raw);

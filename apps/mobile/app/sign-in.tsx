@@ -791,7 +791,7 @@ export default function SignIn() {
                 </Text>
               </Pressable>
             ) : null}
-            {!custom && !returnTo && !codeStep && mode !== "forgot" ? (
+            {false && !custom && !returnTo && !codeStep && mode !== "forgot" ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={pending}
@@ -803,37 +803,7 @@ export default function SignIn() {
                 </Text>
               </Pressable>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                custom
-                  ? t`Custom server ${ph({ host: displayApiHost(apiBase) })}`
-                  : t`Use a custom server`
-              }
-              hitSlop={{ bottom: 12 }}
-              onPress={() => router.push("/server")}
-              style={{
-                alignItems: "center",
-                paddingHorizontal: 24,
-                paddingBottom: 12,
-                paddingTop: 8,
-              }}
-            >
-              {custom ? (
-                <>
-                  <Text style={{ color: tokens.mutedForeground, fontSize: 12 }}>
-                    {t`Custom server`}
-                  </Text>
-                  <Text style={{ color: tokens.mutedForeground, fontSize: 13, marginTop: 2 }}>
-                    {displayApiHost(apiBase)}
-                  </Text>
-                </>
-              ) : (
-                <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
-                  {t`Use a custom server`}
-                </Text>
-              )}
-            </Pressable>
+            {/* jolts: no custom servers */}
           </View>
         </TouchableWithoutFeedback>
       </KeyboardAvoidingView>

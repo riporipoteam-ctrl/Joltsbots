@@ -493,11 +493,6 @@ export default function Account() {
               href: "/general",
               icon: { ios: "gearshape", android: "settings-outline" },
             } as const,
-            {
-              title: t`Models`,
-              href: "/models",
-              icon: { ios: "cpu", android: "hardware-chip-outline" },
-            } as const,
           ].map(settingsLink)}
           <ApprovalModeRow
             key="approvals"

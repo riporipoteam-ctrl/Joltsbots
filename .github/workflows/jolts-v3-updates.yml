@@ -2,6 +2,7 @@ name: jolts v3 in-app update (JS bundle to jolts-updates branch)
 on:
   push:
     branches: [jolts-firebase]
+    paths-ignore: ['.github/workflows/**', '*.md']
   workflow_dispatch:
 permissions:
   contents: write

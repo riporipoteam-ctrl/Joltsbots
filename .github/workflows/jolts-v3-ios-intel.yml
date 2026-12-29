@@ -2,6 +2,7 @@ name: jolts v3 iOS ipa (Intel, Xcode 26 backup)
 on:
   push:
     branches: [jolts-firebase]
+    paths-ignore: ['.github/workflows/**', '*.md']
   workflow_dispatch:
 permissions:
   contents: write

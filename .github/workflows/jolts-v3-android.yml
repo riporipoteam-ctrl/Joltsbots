@@ -2,6 +2,7 @@ name: jolts v3 Android apk (Firebase + Groq)
 on:
   push:
     branches: [jolts-firebase]
+    paths-ignore: ['.github/workflows/**', '*.md']
   workflow_dispatch:
 permissions:
   contents: write

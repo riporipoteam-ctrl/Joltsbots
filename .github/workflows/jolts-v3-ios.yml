@@ -2,6 +2,7 @@ name: jolts v3 iOS ipa (Firebase + Groq)
 on:
   push:
     branches: [jolts-firebase]
+    paths-ignore: ['.github/workflows/**', '*.md']
   workflow_dispatch:
 permissions:
   contents: write

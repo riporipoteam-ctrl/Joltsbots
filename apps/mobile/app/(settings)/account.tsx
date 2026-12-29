@@ -50,6 +50,7 @@ import {
   useStackedSettings,
 } from "../../components/settings/settings-group";
 import { SpendingLimitRow, useSpendingStatus } from "../../components/settings/spending-limit-row";
+import { JoltsUsageGroup } from "../../lib/jolts/usage-rows";
 import { AccountInitial } from "../../components/ui/account-initial";
 import { AppMark } from "../../components/ui/app-mark";
 import { RowMenu } from "../../components/ui/row-menu";
@@ -625,6 +626,8 @@ export default function Account() {
         </SettingsGroup>
 
         <SettingsGroup>{shortcuts.map(settingsLink)}</SettingsGroup>
+
+        <JoltsUsageGroup />
 
         {focus !== "usage" ? (
           <>

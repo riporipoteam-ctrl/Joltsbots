@@ -15,7 +15,8 @@ import {
 import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
 import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
-import { type ChatTurn, DEFAULT_MODEL, MODEL_CHOICES, groqReply } from "./groq";
+import { type ChatTurn, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
+import { LIMITS, countS2Message } from "./usage";
 import { authErrorText } from "./session";
 
 import { JOLTS_API_BASE } from "../api/server-config";
@@ -188,7 +189,8 @@ function colorFor(id: string): string {
   return BOT_COLORS.length ? BOT_COLORS[h % BOT_COLORS.length]! : "#6C5CE7";
 }
 
-const modelIdOf = (bot: StoredBot) => bot.model || DEFAULT_MODEL;
+/** Old bots were saved with the Qwen id as their default; only a bot the user switched to S2 runs on S2. */
+const modelIdOf = (bot: StoredBot) => (bot.rk?.s2 === true ? S2_MODEL : S1_MODEL);
 
 async function readBots(uid: string): Promise<Record<string, StoredBot>> {
   return ((await get(dbRef("jolts", uid))).val() as Record<string, StoredBot> | null) ?? {};
@@ -232,8 +234,8 @@ function toBot(uid: string, id: string, bot: StoredBot) {
     createdAt: iso(bot.createdAt),
     voiceId: null,
     autoSpeak: false,
-    modelProvider: bot.model ? GROQ_PROVIDER : null,
-    modelId: bot.model ? bot.model : null,
+    modelProvider: GROQ_PROVIDER,
+    modelId: modelIdOf(bot),
     modelCredentialId: null,
     thinkingLevel: null,
     teamChatAmbientEnabled: false,
@@ -427,8 +429,16 @@ function eventStream(url: string, threadId: string | null, cursor: number, signa
 // ---------------------------------------------------------------------------------------------
 // Sending: save the user's message, stream the bot's reply from Groq into the live feed, save it.
 
+const BOT_TOOLS = `You can create new bots (jolts) for the user. When the user asks you to make, create or add a bot, put this on its own line in your reply, filled in, and the app creates it:
+[[create_bot {"name":"<short name>","instructions":"<what the bot does and how it talks>","model":"S1"}]]
+Use "S2" only when the user asks for the stronger model. Create at most 3 bots per reply. Never show this line format to the user otherwise.
+You can search the web (Jolts S1 has live web search), remember things the user tells you, and write and explain code.`;
+
 function systemPrompt(bot: StoredBot): string {
-  const parts = [`You are ${bot.name || "a jolts bot"}, an AI teammate in the jolts app.`];
+  const parts = [
+    `You are ${bot.name || "a jolts bot"}, an AI teammate in the jolts app. You run on ${modelLabel(modelIdOf(bot))}. Never say you are made by Groq, OpenAI, Alibaba or Qwen; you are a jolts model.`,
+    BOT_TOOLS,
+  ];
   const description = typeof bot.rk?.description === "string" ? bot.rk.description.trim() : "";
   if (description) parts.push(`About you:\n${description}`);
   if (bot.instructions?.trim()) parts.push(`Instructions:\n${bot.instructions.trim()}`);
@@ -481,6 +491,34 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
   return { seq: userSeq, runId, taskId: runId };
 }
 
+const COMMAND = /\[\[create_bot\s*(\{[\s\S]*?\})\s*\]\]/g;
+/** Hides create_bot lines (finished or still streaming) from what the user sees. */
+function stripCommands(text: string): string {
+  return text.replace(COMMAND, "").replace(/\[\[create_bot[\s\S]*$/, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Bots creating bots: each create_bot line in a reply becomes a real bot, through the same path as New Bot. */
+async function runBotCommands(uid: string, text: string): Promise<string[]> {
+  const made: string[] = [];
+  for (const match of text.matchAll(COMMAND)) {
+    if (made.length >= 3) break;
+    try {
+      const args = JSON.parse(match[1]!) as { name?: unknown; instructions?: unknown; model?: unknown };
+      const name = typeof args.name === "string" ? args.name.trim().slice(0, 40) : "";
+      if (!name) continue;
+      const bot = await createBot(uid, {
+        name,
+        instructions: typeof args.instructions === "string" ? args.instructions.slice(0, 4000) : "",
+      });
+      if (String(args.model).toUpperCase() === "S2") await update(dbRef("jolts", uid, bot.id), { model: S2_MODEL, "rk/s2": true });
+      made.push(name);
+    } catch {
+      // A malformed line is skipped.
+    }
+  }
+  return made;
+}
+
 async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
@@ -506,10 +544,21 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
   };
   let saved: StoredMessage;
   try {
-    const result = await groqReply(modelIdOf(bot), turns, (partial) => show(partial));
+    let model = modelIdOf(bot);
+    let note = "";
+    if (model === S2_MODEL && !(await countS2Message(uid))) {
+      model = S1_MODEL;
+      note = `\n\n_You've used your ${LIMITS.s2Monthly} free Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st._`;
+    }
+    const result = await groqReply(model, turns, (partial) => show(stripCommands(partial)));
+    const made = await runBotCommands(uid, result.text);
+    let text = stripCommands(result.text);
+    if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Find it in your bots list.`).join("\n")}`;
+    if (!text.trim()) text = "Done.";
+    text += note;
     saved = {
       role: "assistant",
-      text: result.text,
+      text,
       createdAt: Date.now(),
       seq: replySeq,
       model: result.model,
@@ -531,6 +580,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     // The reply still shows in this session; it just was not saved.
   }
   emit(uid, botId, chatId, "thread.message.created", { messageId, role: "bot", seq: replySeq, blocks: blocksFor(saved) }, runId);
+  if (saved.role === "assistant" && /✅ Created/.test(saved.text ?? "")) emitRoster();
   emit(uid, botId, chatId, "run.completed", { trigger: "user", runCreatedAt: startedAt, completedAt: new Date().toISOString() }, runId);
   replying.delete(chatId);
 }
@@ -664,6 +714,46 @@ async function createBot(uid: string, input: Input) {
   return toBot(uid, id, await readBot(uid, id));
 }
 
+const WELCOME = (name: string) => `Hey ${name}! ⚡ I'm **Jolts**, your main bot. Welcome to jolts.
+
+Here's what you can do:
+
+- **Chat with me** about anything. I run on **Jolts S1**, which is fast and searches the web live.
+- **Make more bots.** Just ask me, like "make me a bot that helps with Spanish homework", and I'll create it. You can also tap **New bot**.
+- **Pick a model** per bot in its settings: **Jolts S1** (default, unlimited) or **Jolts S2** (stronger reasoning, ${LIMITS.s2Monthly} free messages a month).
+- **Voice calls** with any bot: ${LIMITS.voiceDaily} voice messages a day, ${LIMITS.voiceWeekly} a week on the free plan.
+- **Memory.** Tell a bot to remember something and it keeps it in its memory, which you can edit any time.
+- **Avatars** that look around and blink. Change any bot's look in its profile.
+- **Settings → Usage** shows how much S2 and voice you have left.
+
+What should we work on first?`;
+
+/** Creates the user's main bot once, with a welcome message that walks through the app. */
+async function ensureMainBot(uid: string, name: string): Promise<void> {
+  const marker = dbRef("users", uid, "mainBotId");
+  const existing = (await get(marker).catch(() => null))?.val();
+  if (typeof existing === "string" && existing) return;
+  const bots = await readBots(uid);
+  if (Object.keys(bots).length) {
+    await set(marker, Object.keys(bots)[0]!).catch(() => undefined);
+    return;
+  }
+  const bot = await createBot(uid, {
+    name: "Jolts",
+    title: "Main bot",
+    description: "Your main jolts bot. It greets you, explains the app, and creates other bots for you.",
+    instructions:
+      "You are the user's main bot in jolts. Be warm, brief and helpful. Help them get the most out of jolts, and create new bots for them when they ask.",
+    pinned: true,
+  });
+  await set(marker, bot.id);
+  const chatId = await mainChatId(uid, bot.id);
+  const now = Date.now();
+  const text = WELCOME(name);
+  await set(push(dbRef("messages", uid, chatId)), { role: "assistant", text, createdAt: now, seq: now, model: S1_MODEL });
+  await update(dbRef("jolts", uid, bot.id), { "rk/preview": text.slice(0, 200), updatedAt: now });
+}
+
 async function updateBot(uid: string, input: Input) {
   const botId = s(input.botId);
   if (!botId) throw new RpcFailure(400, "Missing bot.", "BAD_REQUEST");
@@ -675,7 +765,8 @@ async function updateBot(uid: string, input: Input) {
     const modelId = s(input.modelId);
     const provider = s(input.modelProvider);
     if (modelId && provider && provider !== GROQ_PROVIDER) throw notAvailable();
-    changes.model = modelId || DEFAULT_MODEL;
+    changes.model = normalizeModel(modelId);
+    changes["rk/s2"] = changes.model === S2_MODEL;
   }
   for (const key of BOT_SETTING_KEYS) if (input[key] !== undefined) changes[`rk/${key}`] = input[key];
   await update(dbRef("jolts", uid, botId), changes);
@@ -714,7 +805,7 @@ const memoryDoc = (botId: string, bot: StoredBot) => ({
 
 const MODEL_CATALOG = MODEL_CHOICES.map((choice) => ({
   provider: GROQ_PROVIDER,
-  providerName: "Groq",
+  providerName: "Jolts",
   id: choice.id,
   label: choice.label,
   billing: "Included in jolts",
@@ -830,8 +921,10 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     case "me":
       return me(user);
     case "spaces/list":
+      await ensureMainBot(uid, displayName(user)).catch(() => undefined);
       return spacesList(user);
     case "bots/list":
+      await ensureMainBot(uid, displayName(user)).catch(() => undefined);
       return listBots(uid);
     case "bots/listArchived":
       return listBots(uid, true);
@@ -927,7 +1020,7 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     case "models/list":
       return MODEL_CATALOG;
     case "models/credentials":
-      return [{ id: GROQ_CREDENTIAL, provider: GROQ_PROVIDER, label: "Groq", hasKey: true, isDefault: true, modelId: DEFAULT_MODEL }];
+      return [{ id: GROQ_CREDENTIAL, provider: GROQ_PROVIDER, label: "Jolts", hasKey: true, isDefault: true, modelId: DEFAULT_MODEL }];
   }
   if (NO_OP.has(proc) || proc.startsWith("analytics/")) {
     const empty = emptyAnswer(proc);
@@ -992,6 +1085,7 @@ async function authRoute(path: string, body: Input, url: string): Promise<Respon
           email: credential.user.email ?? "",
           lastSignIn: serverTimestamp(),
         }).catch(() => undefined);
+        await ensureMainBot(credential.user.uid, name || displayName(credential.user)).catch(() => undefined);
         return session(credential.user);
       }
       case "get-session": {

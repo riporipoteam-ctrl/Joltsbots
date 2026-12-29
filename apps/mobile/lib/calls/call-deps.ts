@@ -47,6 +47,7 @@ import type {
   NativeLiveAudioModule,
 } from "./live-voice-client";
 import { startMobileLiveVoiceSession } from "./live-voice-client";
+import { countVoiceMessage } from "../jolts/usage";
 
 /** What one microphone session reports back: a running guess, then the finished turn. */
 export type DictationHandlers = {
@@ -205,6 +206,7 @@ export function productionDeps({
     send: (botId, text, clientNonce) =>
       sendTurn(
         callContext().then(async (requestContext) => {
+          await countVoiceMessage();
           const sent = await threadGuard.run((expectedThreadId) =>
             rpc("threads/send", { botId, clientNonce, text, expectedThreadId }, { requestContext }),
           );

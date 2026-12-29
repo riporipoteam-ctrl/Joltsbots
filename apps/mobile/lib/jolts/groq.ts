@@ -4,21 +4,36 @@ import { fetch as expoFetch } from "expo/fetch";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
-export const DEFAULT_MODEL = "qwen/qwen3.8-27b";
+/** Jolts S1: gpt-oss-20b with built-in web search. The default for every bot. */
+export const S1_MODEL = "openai/gpt-oss-20b+web";
+/** Jolts S2: the stronger reasoning model, 20 free messages a month. */
+export const S2_MODEL = "qwen/qwen3.8-27b";
+export const DEFAULT_MODEL = S1_MODEL;
 const FALLBACK_MODEL = "openai/gpt-oss-20b";
-
-/** Bot model id for web access: gpt-oss-20b with Groq's built-in browser_search tool. */
-export const WEB_MODEL = "openai/gpt-oss-20b+web";
+/** Kept for older bots saved with this id. */
+export const WEB_MODEL = S1_MODEL;
 
 export type ModelChoice = { id: string; label: string; web: boolean };
 
-/** Models offered in the bot editor. */
+/** Models offered in the bot editor. Provider ids stay internal; users only see Jolts names. */
 export const MODEL_CHOICES: ModelChoice[] = [
-  { id: "qwen/qwen3.8-27b", label: "Qwen3.8 27B (default)", web: false },
-  { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B", web: false },
-  { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (fastest)", web: false },
-  { id: WEB_MODEL, label: "GPT-OSS 20B + web search", web: true },
+  { id: S1_MODEL, label: "Jolts S1", web: true },
+  { id: S2_MODEL, label: "Jolts S2", web: false },
 ];
+
+/** The name a user sees for any stored model id. */
+export function modelLabel(id: string | undefined | null): string {
+  if (!id) return "Jolts S1";
+  if (id.startsWith("qwen/")) return "Jolts S2";
+  return "Jolts S1";
+}
+
+/** Old ids (GPT-OSS 120B, plain 20B) now run as S1, which has web search. */
+export function normalizeModel(id: string | undefined | null): string {
+  if (!id) return DEFAULT_MODEL;
+  if (id.startsWith("qwen/")) return S2_MODEL;
+  return S1_MODEL;
+}
 
 export type ChatTurn = { role: "system" | "user" | "assistant"; content: string };
 export type Source = { title: string; url: string };
@@ -131,34 +146,80 @@ async function readStream(res: Response, onText: (text: string) => void): Promis
   return { raw, sources };
 }
 
-/** Streams the reply; onText gets the visible text so far. */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } }, attempt: number): number {
+  const header = Number(res.headers?.get?.("retry-after"));
+  const base = Number.isFinite(header) && header > 0 ? header * 1000 : 800 * 2 ** attempt;
+  return Math.min(base, 6000);
+}
+
+/** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
+function chainFor(model: string): string[] {
+  const first = normalizeModel(model);
+  const rest = [S1_MODEL, FALLBACK_MODEL, "llama-3.1-8b-instant", S2_MODEL].filter((m) => m !== first);
+  return [first, ...rest];
+}
+
+const FRIENDLY_BUSY = "Jolts is extra busy right now. Give it a few seconds and send that again.";
+
+/** Streams the reply; onText gets the visible text so far. Retries rate limits and falls back across models. */
 export async function groqReply(
   model: string,
   messages: ChatTurn[],
   onText: (text: string) => void = () => undefined,
 ): Promise<Reply> {
-  let used = model || DEFAULT_MODEL;
-  let res = await call(used, messages, settingsFor(used));
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as ErrorBody;
-    const code = body.error?.code ?? "";
-    if (res.status === 401) throw new GroqError("The AI key in this build was rejected.");
-    if (res.status === 429) throw new GroqError("The AI service is rate limiting. Try again shortly.");
-    if (res.status === 404 || code === "model_not_found" || code === "model_decommissioned") {
-      // A model that is no longer served falls back to one that is.
-      used = FALLBACK_MODEL;
-      res = await call(used, messages, settingsFor(used));
-    } else if (res.status === 400) {
-      // A model that rejects a setting or tool gets the plain request instead.
-      res = await call(used === WEB_MODEL ? FALLBACK_MODEL : used, messages, {});
-    }
-    if (!res.ok) {
-      const retry = (await res.json().catch(() => ({}))) as ErrorBody;
-      throw new GroqError(retry.error?.message || body.error?.message || `The AI service answered ${res.status}.`);
+  let lastError = "";
+  for (const used of chainFor(model || DEFAULT_MODEL)) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let res: Awaited<ReturnType<typeof call>>;
+      try {
+        res = await call(used, messages, settingsFor(used));
+      } catch (e) {
+        if (e instanceof GroqError) throw e;
+        lastError = "network";
+        await sleep(600 * (attempt + 1));
+        continue;
+      }
+      if (res.ok) {
+        try {
+          const { raw, sources } = await readStream(res as unknown as Response, onText);
+          const text = withoutThinking(raw);
+          if (text) return { text, sources, model: used };
+          lastError = "empty";
+          break;
+        } catch (e) {
+          lastError = e instanceof Error ? e.message : "stream";
+          if (/rate|limit|capacity|overload/i.test(lastError)) {
+            await sleep(retryAfterMs(res, attempt));
+            continue;
+          }
+          break;
+        }
+      }
+      const body = (await res.json().catch(() => ({}))) as ErrorBody;
+      if (res.status === 401) throw new GroqError("Jolts can't reach its AI right now. Please update the app.");
+      if (res.status === 429 || res.status >= 500) {
+        lastError = String(res.status);
+        // A long wait (daily token cap) is not worth retrying on this model; try the next one.
+        const wait = retryAfterMs(res, attempt);
+        if (Number(res.headers?.get?.("retry-after")) > 10) break;
+        await sleep(wait);
+        continue;
+      }
+      if (res.status === 400) {
+        // A model that rejects a setting or tool gets the plain request once.
+        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: 2048 }).catch(() => null);
+        if (plain?.ok) {
+          const { raw, sources } = await readStream(plain as unknown as Response, onText);
+          const text = withoutThinking(raw);
+          if (text) return { text, sources, model: used };
+        }
+      }
+      lastError = body.error?.message || String(res.status);
+      break;
     }
   }
-  const { raw, sources } = await readStream(res as unknown as Response, onText);
-  const text = withoutThinking(raw);
-  if (!text) throw new GroqError("The AI service returned an empty reply.");
-  return { text, sources, model: used };
+  void lastError;
+  throw new GroqError(FRIENDLY_BUSY);
 }

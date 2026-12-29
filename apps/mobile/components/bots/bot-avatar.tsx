@@ -321,7 +321,7 @@ function LegacyBotAvatar({
   identity,
   muted = false,
   isPrimary,
-  motion = "static",
+  motion: motionProp = "static",
   composing = false,
   pokeable = false,
 }: {
@@ -346,6 +346,8 @@ function LegacyBotAvatar({
   pokeable?: boolean;
 }) {
   const tokens = useMobileTokens();
+  // jolts: every face is alive — it blinks and glances around at rest, not only on the call card.
+  const motion: AvatarMotionMode | undefined = motionProp === "running" ? "running" : "live";
   const state = avatarLifeState(status, composing);
   // The working dot marks a bot at work, not one writing its reply; a running avatar is
   // itself that sign, so it carries none.

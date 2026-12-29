@@ -15,6 +15,8 @@ const APPLE_TEAM_ID = /^[A-Z0-9]{10}$/;
 const EXPO_PROJECT_ID = /^[A-Za-z0-9-]+$/;
 // The maintainer commits only this public certificate; CI signs updates with the matching key.
 const UPDATES_CERTIFICATE = "./certs/certificate.pem";
+/** Bump only when native code changes; builds with the same runtime share in-app updates. */
+const JOLTS_RUNTIME = "jolts-3";
 
 export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
   const releaseContext = releaseApiUrlContext();
@@ -171,6 +173,23 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
           },
         ],
       ],
+    };
+  }
+  // jolts: in-app updates from our own static update host (a branch of the repo), no Expo account.
+  // Each platform reads its own manifest; JS/UI changes arrive without reinstalling the app.
+  const joltsPlatform = env("JOLTS_UPDATES_PLATFORM");
+  if (joltsPlatform === "ios" || joltsPlatform === "android") {
+    const { codeSigningCertificate: _c, codeSigningMetadata: _m, ...restUpdates } = result.updates ?? {};
+    result = {
+      ...result,
+      runtimeVersion: JOLTS_RUNTIME,
+      updates: {
+        ...restUpdates,
+        enabled: true,
+        url: `https://raw.githubusercontent.com/riporipoteam-ctrl/Joltsbots/jolts-updates/${joltsPlatform}/manifest.json`,
+        checkAutomatically: "ON_LOAD",
+        fallbackToCacheTimeout: 0,
+      },
     };
   }
   return result;

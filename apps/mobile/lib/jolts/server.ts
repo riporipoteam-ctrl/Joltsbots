@@ -17,6 +17,7 @@ import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 import { type ChatTurn, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
 import { LIMITS, countS2Message } from "./usage";
+import { fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { authErrorText } from "./session";
 
 import { JOLTS_API_BASE } from "../api/server-config";
@@ -1017,6 +1018,14 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       await update(dbRef("jolts", uid, documentId.slice("memory-".length)), { memory: "", updatedAt: Date.now() });
       return { ok: true };
     }
+    case "voice/prepare": {
+      if (!fishConfigured()) throw notAvailable();
+      return { ready: true, utterances: splitForSpeech(s(input.text) ?? "") };
+    }
+    case "voice/status": {
+      const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
+      return { ...base, ready: fishConfigured() };
+    }
     case "models/list":
       return MODEL_CATALOG;
     case "models/credentials":
@@ -1150,6 +1159,15 @@ export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: Requ
   const path = url.slice(JOLTS_API_BASE.length).split("?")[0] ?? "";
   const body = await readBody(input, init);
   if (path.startsWith("/api/auth/")) return authRoute(path.slice("/api/auth/".length), body, url);
+  if (path === "/api/voice/speak") {
+    await requireUser();
+    try {
+      return await fishSpeak(String(body.text ?? ""), init?.signal ?? undefined);
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "Could not speak that.";
+      return jsonResponse(url, 502, { error: message });
+    }
+  }
   if (!path.startsWith("/rpc/")) return jsonResponse(url, 404, { code: "NOT_AVAILABLE", message: NOT_AVAILABLE });
   const proc = path.slice("/rpc/".length);
   const rpcInput = (body.json && typeof body.json === "object" ? body.json : {}) as Input;

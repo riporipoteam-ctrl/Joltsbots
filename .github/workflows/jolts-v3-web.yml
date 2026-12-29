@@ -1,0 +1,45 @@
+name: jolts v3 website (GitHub Pages)
+on:
+  push:
+    branches: [jolts-firebase]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: jolts-v3-web
+  cancel-in-progress: true
+jobs:
+  web:
+    name: Export and publish the website
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      EXPO_PUBLIC_API_URL: https://jolts.example.com
+      EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      EXPO_PUBLIC_FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+      JOLTS_WEB_BASE: /Joltsbots
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/setup-workspace
+        with:
+          filter: "@rakazo/mobile..."
+      - name: Export for the web
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          rm -rf web-dist
+          pnpm exec expo export --platform web --output-dir web-dist
+          cp web-dist/index.html web-dist/404.html
+          touch web-dist/.nojekyll
+          ls web-dist
+      - name: Publish to gh-pages
+        working-directory: apps/mobile/web-dist
+        run: |
+          set -euo pipefail
+          git init -q -b gh-pages
+          git config user.name "jolts-bot"
+          git config user.email "jolts-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "jolts website ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

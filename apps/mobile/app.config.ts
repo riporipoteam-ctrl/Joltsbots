@@ -175,6 +175,11 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
       ],
     };
   }
+  // jolts website: the same app exported for the web, served from GitHub Pages under /Joltsbots.
+  const webBase = env("JOLTS_WEB_BASE");
+  if (webBase) {
+    result = { ...result, experiments: { ...result.experiments, baseUrl: webBase } };
+  }
   // jolts: in-app updates from our own static update host (a branch of the repo), no Expo account.
   // Each platform reads its own manifest; JS/UI changes arrive without reinstalling the app.
   const joltsPlatform = env("JOLTS_UPDATES_PLATFORM");

@@ -180,6 +180,7 @@ type StoredMessage = {
   model?: string;
   sources?: { title?: string; url?: string }[];
   clientNonce?: string;
+  replyTo?: string;
 };
 
 const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
@@ -308,6 +309,7 @@ function toMessage(threadId: string, botId: string, id: string, message: StoredM
     blocks: blocksFor(message),
     ...(message.role === "user" ? {} : { botId }),
     ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}),
+    ...(message.replyTo ? { replyToMessageId: message.replyTo } : {}),
     createdAt: iso(message.createdAt),
   };
 }
@@ -483,7 +485,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
   const turns: ChatTurn[] = [
     { role: "system", content: systemPrompt(bot) },
     ...history
-      .filter(([, m]) => m.role === "user" || m.role === "assistant")
+      .filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo)
       .slice(-30)
       .map(([, m]) => ({ role: m.role as "user" | "assistant", content: m.text ?? "" })),
     { role: "user", content: text },
@@ -987,6 +989,31 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     }
     case "threads/send":
       return sendToBot(uid, input);
+    case "threads/react": {
+      // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
+      const botId = s(input.botId);
+      const messageId = s(input.messageId);
+      const reaction = s(input.reaction);
+      if (!botId || !messageId || !reaction || input.groupId || input.sideThreadId) throw notAvailable();
+      const chatId = await mainChatId(uid, botId);
+      const existing = (await readMessages(uid, chatId)).find(([, m]) => m.role === "user" && m.replyTo === messageId && m.text === reaction);
+      if (existing) {
+        await remove(dbRef("messages", uid, chatId, existing[0]));
+      } else {
+        const seq = nextSeq();
+        const created = push(dbRef("messages", uid, chatId));
+        await set(created, { role: "user", text: reaction, replyTo: messageId, createdAt: Date.now(), seq, clientNonce: s(input.clientNonce) ?? "" });
+        emit(uid, botId, chatId, "thread.message.created", {
+          messageId: created.key,
+          role: "user",
+          seq,
+          blocks: [{ kind: "text", text: reaction }],
+          userId: uid,
+          replyToMessageId: messageId,
+        });
+      }
+      return { ok: true, runIds: [`react-${nextSeq()}`] };
+    }
     case "threads/clear": {
       const botId = s(input.botId);
       if (!botId) throw notAvailable();

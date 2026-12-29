@@ -6,6 +6,7 @@ import * as FirebaseAuth from "firebase/auth";
 import { type Auth, getAuth, initializeAuth } from "firebase/auth";
 import { type Database, getDatabase } from "firebase/database";
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 
 const firebaseConfig = {
   apiKey: "AIzaSyA-4hkATjzLE-nS0eDf09qs_8MWGc_iRPA",
@@ -42,6 +43,11 @@ export function firebaseAuth(): Auth {
   // do not declare it, so it is looked up at runtime and sign-in stays in memory without it.
   const rnPersistence = (FirebaseAuth as unknown as Record<string, unknown>)
     .getReactNativePersistence as ((storage: typeof keychainStorage) => FirebaseAuth.Persistence) | undefined;
+  if (Platform.OS === "web") {
+    // The website keeps sign-in in the browser like any site.
+    auth = initializeAuth(a, { persistence: [FirebaseAuth.browserLocalPersistence, FirebaseAuth.inMemoryPersistence] });
+    return auth;
+  }
   try {
     auth = initializeAuth(a, {
       persistence: rnPersistence ? rnPersistence(keychainStorage) : FirebaseAuth.inMemoryPersistence,

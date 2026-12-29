@@ -1,0 +1,94 @@
+name: jolts v3 Android apk (Firebase + Groq)
+on:
+  push:
+    branches: [jolts-firebase]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: jolts-v3-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    name: Build jolts.apk (release, signed with a job-generated key)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # Required by app.config.ts for device builds; the app answers its API on the device.
+      EXPO_PUBLIC_API_URL: https://jolts.example.com
+      # Empty when the secret is missing: the build still succeeds and the app says it has no AI key.
+      EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift || true
+          df -h /
+      - uses: ./.github/actions/setup-workspace
+        with:
+          filter: "@rakazo/mobile..."
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Generate the Android project
+        run: pnpm --filter @rakazo/mobile exec expo prebuild --platform android --clean --no-install
+        env:
+          CI: "1"
+      - name: Create a signing key for this build (never committed)
+        run: |
+          set -euo pipefail
+          pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$pass"
+          echo "JOLTS_KEY_PASS=$pass" >> "$GITHUB_ENV"
+          keytool -genkeypair -v -storetype PKCS12 -keystore "$RUNNER_TEMP/jolts-upload.keystore" \
+            -alias jolts -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$pass" -keypass "$pass" -dname "CN=jolts, O=Ripo Team, C=BA"
+      - name: Gradle assembleRelease
+        working-directory: apps/mobile/android
+        env:
+          CI: "1"
+          NODE_ENV: production
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          set +e
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/jolts-upload.keystore" \
+            -Pandroid.injected.signing.store.password="$JOLTS_KEY_PASS" \
+            -Pandroid.injected.signing.key.alias=jolts \
+            -Pandroid.injected.signing.key.password="$JOLTS_KEY_PASS" > "$RUNNER_TEMP/gradle.log" 2>&1
+          rc=$?
+          set -e
+          grep -nE "^e: |error:|FAILURE|What went wrong|BUILD (SUCCESSFUL|FAILED)" "$RUNNER_TEMP/gradle.log" | head -80 || true
+          tail -n 80 "$RUNNER_TEMP/gradle.log"
+          exit $rc
+      - name: Collect jolts.apk
+        run: |
+          set -euo pipefail
+          apk="$(find apps/mobile/android/app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$apk"
+          mkdir -p out
+          cp "$apk" out/jolts.apk
+          (cd out && sha256sum jolts.apk > jolts.apk.sha256)
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs out/jolts.apk | head -5 || true
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jolts-v3-android
+          path: out/
+      - name: Publish release jolts-v3-android
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=jolts-v3-android
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/jolts.apk out/jolts.apk.sha256 --clobber
+          else
+            gh release create "$TAG" out/jolts.apk out/jolts.apk.sha256 --target "$GITHUB_SHA" --title "jolts v3 Android (Firebase + Groq, no server)" --notes "Release apk built from the jolts-firebase branch, signed with a key generated inside the build job."
+          fi

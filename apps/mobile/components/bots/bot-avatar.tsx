@@ -90,6 +90,14 @@ function liveFrame(life: AvatarLife) {
     frame.scaleY *= extra.scaleY;
     frame.eyeY += extra.eyeY;
   }
+  // jolts: the head drifts left/right and up/down and tilts a little, eyes leading the turn.
+  const sway = Math.sin(now * 0.8);
+  const bob = Math.sin(now * 1.25 + 1.3);
+  frame.translateX += 0.045 * sway;
+  frame.translateY += 0.03 * bob;
+  frame.rotate += 5 * Math.sin(now * 0.6 + 0.4);
+  frame.eyeX += 2.2 * sway;
+  frame.eyeY += 1.4 * bob;
   // The face shrinks into the middle typing dot while the bot writes.
   const grow = morphGrow(life.morph.value);
   frame.scaleX *= 1 - MORPH_SHRINK * grow;

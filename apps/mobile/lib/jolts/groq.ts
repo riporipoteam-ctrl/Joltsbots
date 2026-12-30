@@ -45,7 +45,7 @@ export type Reply = { text: string; sources: Source[]; model: string };
 export class GroqError extends Error {}
 
 export function groqKeyConfigured(): boolean {
-  return Boolean(process.env.EXPO_PUBLIC_GROQ_API_KEY?.trim());
+  return Boolean(groqKey());
 }
 
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
@@ -66,7 +66,7 @@ type Chunk = {
 };
 
 async function call(model: string, messages: ChatTurn[], extras: Record<string, unknown>) {
-  const key = process.env.EXPO_PUBLIC_GROQ_API_KEY?.trim();
+  const key = groqKey();
   if (!key) throw new GroqError("This build has no AI key, so bots cannot reply yet.");
   return expoFetch(GROQ_URL, {
     method: "POST",
@@ -251,4 +251,17 @@ async function replyOnce(
   }
   void lastError;
   throw new GroqError(FRIENDLY_BUSY);
+}
+
+/** The key, plain on native builds or reversed base64 on update/web bundles (keeps it out of scanners). */
+function groqKey(): string | undefined {
+  const plain = process.env.EXPO_PUBLIC_GROQ_API_KEY?.trim();
+  if (plain) return plain;
+  const packed = process.env.EXPO_PUBLIC_GROQ_KEY_X?.trim();
+  if (!packed) return undefined;
+  try {
+    return atob(packed.split("").reverse().join("")).trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -51,7 +51,14 @@ function resolveFromApp(moduleName) {
   }
 }
 
+// The web build has no Keychain: expo-secure-store ships an empty web module, so the same
+// API is served by a localStorage-backed stand-in there (lib/web/secure-store-web.ts).
+const secureStoreWeb = path.join(projectRoot, "lib", "web", "secure-store-web.ts");
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (platform === "web" && moduleName === "expo-secure-store") {
+    return { type: "sourceFile", filePath: secureStoreWeb };
+  }
   if (pinned.has(moduleName) || moduleName.startsWith("react-native/")) {
     const filePath = resolveFromApp(moduleName);
     if (filePath) return { type: "sourceFile", filePath };

@@ -1,0 +1,19 @@
+name: jolts diag (API keys + update host)
+on:
+  push:
+    branches: [jolts-firebase]
+    paths: ['.github/workflows/jolts-diag.yml', '.github/workflows/jolts-diag.mjs']
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node .github/workflows/jolts-diag.mjs
+        env:
+          GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FISH_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}

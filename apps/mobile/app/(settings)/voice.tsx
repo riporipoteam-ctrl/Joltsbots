@@ -845,7 +845,7 @@ export default function VoiceSettings() {
               onPress={() => void connect()}
             />
           ) : null}
-          {credential && scope === "account" ? (
+          {credential && scope === "account" && !selected.keyless ? (
             <NativeActionButton
               disabled={pending !== null}
               label={pending === "disconnect" ? t`Disconnecting…` : t`Disconnect`}

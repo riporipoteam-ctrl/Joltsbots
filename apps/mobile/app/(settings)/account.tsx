@@ -635,7 +635,7 @@ export default function Account() {
 
         <JoltsUsageGroup />
 
-        {me?.isAdmin || currentIsAdmin() ? (
+        {currentIsAdmin() ? (
           <SettingsGroup>
             {settingsLink({
               title: t`Admin`,

@@ -46,6 +46,29 @@ for (const [name, id] of Object.entries(voices)) {
     log(`fish voice ${name}`, r.status, r.headers.get("content-type"), `bytes=${b.length}`, r.ok ? "" : b.toString("utf8"));
   } catch (e) { log(`fish voice ${name}`, e.message); }
 }
+// Voice hearing: Fish speaks a clip, then Groq Whisper and Gemini read it back.
+try {
+  const tts = await fetch("https://api.fish.audio/v1/tts", { method: "POST", headers: { Authorization: `Bearer ${F}`, "Content-Type": "application/json", model: "s3-pro-free" }, body: JSON.stringify({ text: "Hello, this is a test of the jolts voice.", reference_id: "933563129e564b19a115bedd57b7406a", format: "mp3", latency: "balanced" }) });
+  const mp3 = Buffer.from(await tts.arrayBuffer());
+  log("stt sample tts", tts.status, tts.headers.get("content-type"), `bytes=${mp3.length}`);
+  if (tts.ok) {
+    for (const model of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
+      const form = new FormData();
+      form.append("model", model);
+      form.append("response_format", "json");
+      form.append("temperature", "0");
+      form.append("language", "en");
+      form.append("file", new Blob([mp3], { type: "audio/mpeg" }), "clip.mp3");
+      const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${G}` }, body: form });
+      log(`groq stt ${model}`, r.status, r.ok ? (await r.text()).slice(0, 200) : (await r.text()).slice(0, 300));
+    }
+    const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${M}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: "audio/mpeg", data: mp3.toString("base64") } }, { text: "Transcribe this spoken audio exactly as said. Reply with only the transcription." }] }], generationConfig: { maxOutputTokens: 500, temperature: 0 } }) });
+    const gt = await g.text();
+    let gtext = ""; try { gtext = JSON.parse(gt).candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join(""); } catch {}
+    log("gemini stt", g.status, g.ok ? gtext.slice(0, 200) : gt.slice(0, 300));
+  }
+} catch (e) { log("stt", "ERROR", e.message); }
+
 // Update host, as expo-updates sees it
 for (const p of ["ios", "android"]) {
   try {

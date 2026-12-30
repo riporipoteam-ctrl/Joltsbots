@@ -21,7 +21,10 @@ vi.mock("./firebase", () => ({
   firebaseAuth: () => authState,
 }));
 vi.mock("expo-secure-store", () => ({}));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("./groq", () => ({
+  groqApiKey: () => undefined,
+  geminiApiKey: () => undefined,
   DEFAULT_MODEL: "qwen/qwen3.8-27b",
   MODEL_CHOICES: [
     { id: "qwen/qwen3.8-27b", label: "Qwen3.8 27B (default)", web: false },

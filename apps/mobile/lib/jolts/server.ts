@@ -19,7 +19,8 @@ import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
 import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
 import { claimDailyCoins, isAdminEmail, isBanned } from "./plans";
-import { FISH_DEFAULT_VOICE, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
+import { FISH_DEFAULT_VOICE, FISH_VOICES, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
+import { transcribeVoice, transcriptionConfigured } from "./transcribe";
 import { authErrorText } from "./session";
 
 import { JOLTS_API_BASE } from "../api/server-config";
@@ -1303,6 +1304,29 @@ function emptyAnswer(proc: string): { value: unknown } | null {
   return null;
 }
 
+/** The voice the user picked in Voice settings (stored per account), or the default. */
+async function savedVoiceId(uid: string): Promise<string> {
+  const saved = (await get(dbRef("users", uid, "voice")).catch(() => null))?.val() as
+    | { voiceId?: unknown }
+    | null;
+  const id = s(saved?.voiceId);
+  return id && FISH_VOICES.some((voice) => voice.id === id) ? id : FISH_DEFAULT_VOICE;
+}
+
+/** What the app reads about voice: Jolts voices speak with Fish, ears are Whisper/Gemini. */
+function voiceStatus(voiceId: string) {
+  const fish = fishConfigured();
+  const transcribe = transcriptionConfigured();
+  return {
+    configured: fish || transcribe,
+    ready: fish,
+    synthesize: fish,
+    transcribe,
+    provider: fish ? "jolts" : null,
+    voiceId: fish ? voiceId : "",
+  };
+}
+
 async function callProcedure(proc: string, input: Input, signal?: AbortSignal | null, url = ""): Promise<unknown> {
   if (proc === "health") return { ok: true };
   const user = await requireUser();
@@ -1487,19 +1511,55 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       return { ready: true, utterances: splitForSpeech(s(input.text) ?? "") };
     }
     case "voice/status": {
-      const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
-      const fish = fishConfigured();
-      return {
-        ...base,
-        configured: fish,
-        ...(fish ? { included: "active" } : {}),
-        ready: fish,
-        synthesize: fish,
-        transcribe: false,
-        provider: fish ? "jolts" : null,
-        voiceId: FISH_DEFAULT_VOICE,
-      };
+      return voiceStatus(await savedVoiceId(uid));
     }
+    case "voice/catalog": {
+      if (!fishConfigured() && !transcriptionConfigured()) return [];
+      return [
+        {
+          id: "jolts",
+          name: "Jolts voice",
+          description: "Jolts voices read replies aloud with Fish Audio and hear you with speech recognition.",
+          transcribe: true,
+          keyless: true,
+          freeformVoice: false,
+        },
+      ];
+    }
+    case "voice/credentials": {
+      if (!fishConfigured() && !transcriptionConfigured()) return [];
+      const voiceId = await savedVoiceId(uid);
+      return [
+        {
+          id: "jolts-voice",
+          provider: "jolts",
+          providerName: "Jolts voice",
+          hasKey: true,
+          isDefault: true,
+          voiceId,
+          speechModel: "",
+          transcribe: transcriptionConfigured(),
+          endpoint: "",
+          sttEndpoint: "",
+          ttsModel: "",
+          sttModel: "",
+        },
+      ];
+    }
+    case "voice/voices":
+      return FISH_VOICES.map((voice) => ({ id: voice.id, label: voice.label }));
+    case "voice/models":
+      return [{ id: "s3-pro-free", label: "Jolts voice" }];
+    case "voice/setVoice": {
+      const voiceId = s(input.voiceId) ?? "";
+      if (!FISH_VOICES.some((voice) => voice.id === voiceId))
+        throw new RpcFailure(400, "That voice isn't available.", "BAD_REQUEST");
+      await update(dbRef("users", uid, "voice"), { voiceId, updatedAt: Date.now() });
+      return voiceStatus(voiceId);
+    }
+    case "voice/connect":
+    case "voice/disconnect":
+      throw new RpcFailure(403, "Jolts voice is built in.", "FORBIDDEN");
     case "models/list":
       return MODEL_CATALOG;
     case "models/addCredential":
@@ -1642,11 +1702,29 @@ export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: Requ
   const body = await readBody(input, init);
   if (path.startsWith("/api/auth/")) return authRoute(path.slice("/api/auth/".length), body, url);
   if (path === "/api/voice/speak") {
-    await requireUser();
+    const user = await requireUser();
     try {
-      return await fishSpeak(String(body.text ?? ""), init?.signal ?? undefined);
+      const voice = s(body.voiceId) ?? (await savedVoiceId(user.uid));
+      return await fishSpeak(String(body.text ?? ""), init?.signal ?? undefined, voice);
     } catch (error) {
       const message = error instanceof Error && error.message ? error.message : "Could not speak that.";
+      return jsonResponse(url, 502, { error: message });
+    }
+  }
+  if (path === "/api/voice/transcribe") {
+    await requireUser();
+    const audioBase64 = String(body.audioBase64 ?? "");
+    if (!audioBase64) return jsonResponse(url, 400, { error: "There was no audio to hear." });
+    try {
+      const text = await transcribeVoice(
+        audioBase64,
+        String(body.mimeType ?? "audio/m4a"),
+        s(body.language),
+        init?.signal ?? undefined,
+      );
+      return jsonResponse(url, 200, { text });
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "Could not hear that.";
       return jsonResponse(url, 502, { error: message });
     }
   }

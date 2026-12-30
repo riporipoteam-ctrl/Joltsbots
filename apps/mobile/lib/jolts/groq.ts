@@ -62,6 +62,15 @@ export function groqKeyConfigured(): boolean {
   return Boolean(groqKey());
 }
 
+/** The same keys that answer replies, reused to hear voice messages. */
+export function groqApiKey(): string | undefined {
+  return groqKey();
+}
+
+export function geminiApiKey(): string | undefined {
+  return geminiKey();
+}
+
 /** Qwen on the free Groq key allows 1000 output tokens a minute; a larger cap is refused with 429. */
 const QWEN_OUT = 800;
 const outputCap = (model: string) => (model.startsWith("qwen/") ? QWEN_OUT : MAX_OUT);

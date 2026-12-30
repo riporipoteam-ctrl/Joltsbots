@@ -17,7 +17,7 @@ import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
 import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
-import { fishConfigured, fishSpeak, splitForSpeech } from "./fish";
+import { FISH_DEFAULT_VOICE, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { authErrorText } from "./session";
 
 import { JOLTS_API_BASE } from "../api/server-config";
@@ -182,6 +182,7 @@ type StoredMessage = {
   clientNonce?: string;
   replyTo?: string;
   botId?: string;
+  callId?: string;
 };
 
 const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
@@ -311,6 +312,7 @@ function toMessage(threadId: string, botId: string, id: string, message: StoredM
     ...(message.role === "user" ? {} : { botId: message.botId ?? botId }),
     ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}),
     ...(message.replyTo ? { replyToMessageId: message.replyTo } : {}),
+    ...(message.callId ? { callId: message.callId } : {}),
     createdAt: iso(message.createdAt),
   };
 }
@@ -593,6 +595,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
   if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
   const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
   const botId = input.botId;
+  const callId = input.clientNonce?.includes(":") ? input.clientNonce.split(":")[0] : undefined;
   const bot = await readBot(uid, botId);
   const chatId = await mainChatId(uid, botId, bot);
   const history = await readMessages(uid, chatId);
@@ -605,6 +608,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
     createdAt: now,
     seq: userSeq,
     ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+    ...(callId ? { callId } : {}),
   });
   const chatUpdate: Record<string, unknown> = { updatedAt: now };
   if (!history.some(([, m]) => m.role === "user")) chatUpdate.title = text.slice(0, 60);
@@ -617,6 +621,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
     blocks: [{ kind: "text", text }],
     userId: uid,
     ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+    ...(callId ? { callId } : {}),
   });
   const runId = `run-${userSeq}`;
   const turns: ChatTurn[] = [
@@ -627,7 +632,8 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
       .map(([, m]) => ({ role: m.role as "user" | "assistant", content: m.text ?? "" })),
     { role: "user", content: withFiles(typed, files) },
   ];
-  void reply(uid, botId, chatId, bot, turns, runId);
+  if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, no lists, no markdown, no links.` };
+  void reply(uid, botId, chatId, bot, turns, runId, undefined, callId);
   return { seq: userSeq, runId, taskId: runId };
 }
 
@@ -732,7 +738,7 @@ function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
   return [{ type: "text", text: body || "What's in this picture?" }, ...parts];
 }
 
-async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string) {
+async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string, callId?: string) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
   emit(uid, botId, chatId, "run.started", { trigger: "user", runCreatedAt: startedAt, userId: uid }, runId);
@@ -742,6 +748,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
   let lastShown = "";
   let lastEmit = 0;
   const show = (text: string, force = false) => {
+    if (callId) return; // a call speaks the finished reply once
     if (!text || text === lastShown) return;
     const at = Date.now();
     if (!force && at - lastEmit < 80) return;
@@ -793,6 +800,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     saved = {
       role: "assistant",
       botId,
+      ...(callId ? { callId } : {}),
       text,
       createdAt: Date.now(),
       seq: replySeq,
@@ -801,6 +809,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     };
   } catch (error) {
     saved = {
+      ...(callId ? { callId } : {}),
       role: "error",
       text: error instanceof Error && error.message ? error.message : "The reply failed.",
       createdAt: Date.now(),
@@ -816,7 +825,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
   } catch {
     // The reply still shows in this session; it just was not saved.
   }
-  emit(uid, botId, chatId, "thread.message.created", { messageId, role: "bot", seq: replySeq, blocks: blocksFor(saved) }, runId);
+  emit(uid, botId, chatId, "thread.message.created", { messageId, role: "bot", seq: replySeq, blocks: blocksFor(saved), botId, ...(callId ? { callId } : {}) }, runId);
   if (saved.role === "assistant" && /✅ Created/.test(saved.text ?? "")) emitRoster();
   emit(uid, botId, chatId, "run.completed", { trigger: "user", runCreatedAt: startedAt, completedAt: new Date().toISOString() }, runId);
   replying.delete(chatId);
@@ -1335,7 +1344,17 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     }
     case "voice/status": {
       const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
-      return { ...base, ready: fishConfigured() };
+      const fish = fishConfigured();
+      return {
+        ...base,
+        configured: fish,
+        ...(fish ? { included: "active" } : {}),
+        ready: fish,
+        synthesize: fish,
+        transcribe: false,
+        provider: fish ? "jolts" : null,
+        voiceId: FISH_DEFAULT_VOICE,
+      };
     }
     case "models/list":
       return MODEL_CATALOG;

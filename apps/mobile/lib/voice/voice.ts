@@ -1,4 +1,5 @@
 import { t } from "@lingui/core/macro";
+import { fishConfigured } from "../jolts/fish";
 import type { SettingsScope } from "@rakazo/contracts";
 import type { SpeechFeed } from "@rakazo/core";
 import {
@@ -351,7 +352,8 @@ async function speakPrepared(text: string, opts: SpeechOptions, epoch: number): 
   try {
     let useDeviceVoice = false;
     try {
-      useDeviceVoice = opts.deviceOnly || (await loadDeviceVoiceEnabled());
+      // jolts: when the build has a Fish Audio key, replies always use the jolts voice.
+      useDeviceVoice = opts.deviceOnly || (!fishConfigured() && (await loadDeviceVoiceEnabled()));
     } catch {
       // A read failure must not be treated as "off": that would send reply text
       // through hosted voice after the user opted for on-device only.

@@ -10,8 +10,8 @@ function png() {
   const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const crc = (b) => { let c = ~0; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (~c) >>> 0; };
   const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(16, 0); ihdr.writeUInt32BE(16, 4); ihdr[8] = 8; ihdr[9] = 2;
-  const raw = Buffer.concat(Array.from({ length: 16 }, () => Buffer.concat([Buffer.from([0]), Buffer.from(Array(16).fill([255, 0, 0]).flat())])));
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(64, 0); ihdr.writeUInt32BE(64, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.concat(Array.from({ length: 64 }, () => Buffer.concat([Buffer.from([0]), Buffer.from(Array(64).fill([255, 0, 0]).flat())])));
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 const img = `data:image/png;base64,${png().toString("base64")}`;
@@ -33,27 +33,19 @@ const GROQ = "https://api.groq.com/openai/v1/chat/completions";
 const GEM = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 const hi = [{ role: "user", content: "Say hello in 5 words." }];
 const vis = [{ role: "user", content: [{ type: "text", text: "What single color is this image? One word." }, { type: "image_url", image_url: { url: img } }] }];
-try { const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${G}` } }); const j = await r.json(); log("groq models", r.status, (j.data ?? []).map((m) => m.id).sort().join(",")); } catch (e) { log("groq models", e.message); }
-await chat("groq S1 gpt-oss-20b+browser_search stream", GROQ, G, { model: "openai/gpt-oss-20b", messages: [{ role: "user", content: "What is today's top news headline? One line." }], stream: true, max_completion_tokens: 2000, tools: [{ type: "browser_search" }] });
-await chat("groq gpt-oss-20b plain stream", GROQ, G, { model: "openai/gpt-oss-20b", messages: hi, stream: true, max_completion_tokens: 2000 });
-await chat("groq S2 qwen/qwen3.8-27b", GROQ, G, { model: "qwen/qwen3.8-27b", messages: hi, max_completion_tokens: 2000 });
-await chat("groq qwen/qwen3-32b", GROQ, G, { model: "qwen/qwen3-32b", messages: hi, max_completion_tokens: 2000 });
-await chat("groq gpt-oss-120b", GROQ, G, { model: "openai/gpt-oss-120b", messages: hi, max_completion_tokens: 2000 });
-await chat("groq vision qwen/qwen3.8-27b", GROQ, G, { model: "qwen/qwen3.8-27b", messages: vis, max_completion_tokens: 500 });
-await chat("groq vision llama-4-scout", GROQ, G, { model: "meta-llama/llama-4-scout-17b-16e-instruct", messages: vis, max_completion_tokens: 200 });
-try { const r = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/models", { headers: { Authorization: `Bearer ${M}` } }); const j = await r.json(); log("gemini models", r.status, (j.data ?? []).map((m) => m.id).filter((i) => /flash|pro/.test(i)).join(","), r.ok ? "" : JSON.stringify(j)); } catch (e) { log("gemini models", e.message); }
-for (const m of ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]) {
-  await chat(`gemini ${m} text stream`, GEM, M, { model: m, messages: hi, stream: true, max_tokens: 4096 });
-  await chat(`gemini ${m} vision`, GEM, M, { model: m, messages: vis, max_tokens: 4096 });
-}
-for (const model of ["s3-pro-free", "s2.1-pro-free"]) {
+await chat("groq S1 gpt-oss-20b low plain", GROQ, G, { model: "openai/gpt-oss-20b", messages: hi, stream: true, max_completion_tokens: 1500, reasoning_effort: "low" });
+await chat("groq gpt-oss-120b low", GROQ, G, { model: "openai/gpt-oss-120b", messages: hi, stream: true, max_completion_tokens: 1500, reasoning_effort: "low" });
+await chat("groq qwen3.8-27b stream", GROQ, G, { model: "qwen/qwen3.8-27b", messages: hi, stream: true, max_completion_tokens: 1500, reasoning_effort: "default" });
+await chat("groq vision qwen3.8-27b 64px", GROQ, G, { model: "qwen/qwen3.8-27b", messages: vis, stream: true, max_completion_tokens: 800 });
+await chat("groq S1 web", GROQ, G, { model: "openai/gpt-oss-20b", messages: [{ role: "user", content: "Weather in Sarajevo now? One line." }], stream: true, max_completion_tokens: 1500, reasoning_effort: "low", tools: [{ type: "browser_search" }] });
+const voices = { Sarah: "933563129e564b19a115bedd57b7406a", Selene: "b347db033a6549378b48d00acb0d06cd", Hannah: "9a9cf47702da476aa4629e2506d4a857", Laura: "e3cd384158934cc9a01029cd7d278634", Ethan: "536d3a5e000945adb7038665781a4aca", Adrian: "bf322df2096a46f18c579d0baa36f41d", Slax: "c5f56a6cc2ec4fa8920cb4c5889a3fb7", Jarvis: "14129c3e320149449d6bada6862f7338" };
+for (const [name, id] of Object.entries(voices)) {
   try {
-    const r = await fetch("https://api.fish.audio/v1/tts", { method: "POST", headers: { Authorization: `Bearer ${F}`, "Content-Type": "application/json", model }, body: JSON.stringify({ text: "Hello, this is jolts.", reference_id: "933563129e564b19a115bedd57b7406a", format: "mp3", latency: "balanced" }) });
+    const r = await fetch("https://api.fish.audio/v1/tts", { method: "POST", headers: { Authorization: `Bearer ${F}`, "Content-Type": "application/json", model: "s3-pro-free" }, body: JSON.stringify({ text: "Hello, I am your jolts voice.", reference_id: id, format: "mp3", latency: "balanced" }) });
     const b = Buffer.from(await r.arrayBuffer());
-    log(`fish ${model}`, r.status, r.headers.get("content-type"), `bytes=${b.length}`, `head=${b.subarray(0, 4).toString("hex")}`, r.ok ? "" : b.toString("utf8"));
-  } catch (e) { log(`fish ${model}`, "FETCH ERROR", e.message); }
+    log(`fish voice ${name}`, r.status, r.headers.get("content-type"), `bytes=${b.length}`, r.ok ? "" : b.toString("utf8"));
+  } catch (e) { log(`fish voice ${name}`, e.message); }
 }
-try { const r = await fetch("https://api.fish.audio/wallet/self/api-credit", { headers: { Authorization: `Bearer ${F}` } }); log("fish credit", r.status, await r.text()); } catch (e) { log("fish credit", e.message); }
 // Update host, as expo-updates sees it
 for (const p of ["ios", "android"]) {
   try {

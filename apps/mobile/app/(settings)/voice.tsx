@@ -54,6 +54,7 @@ import { native, useThemedStyles } from "../../lib/native/native";
 import { queryClient, rpcQuery } from "../../lib/query/query";
 import type { SettingsTarget } from "../../lib/query/settings-target";
 import { settingsRpc, settingsTarget } from "../../lib/query/settings-target";
+import { fishConfigured } from "../../lib/jolts/fish";
 import { loadDeviceVoiceEnabled, saveDeviceVoiceEnabled } from "../../lib/voice/device-voice";
 import { VoiceIdLookupSection } from "../../lib/voice/VoiceIdLookupSection";
 import { speakText } from "../../lib/voice/voice";
@@ -101,6 +102,8 @@ export default function VoiceSettings() {
   const rpc = useMemo(() => settingsRpc(target), [target]);
   const scope = target.scope;
   const deviceSettings = scope === "account";
+  // jolts speaks with Fish Audio voices, so the phone's own voice is never offered.
+  const joltsVoice = fishConfigured();
   const styles = useThemedStyles(createVoiceStyles);
   const { t } = useLingui();
   const [cached] = useState(() => cachedVoiceSettings(target));
@@ -150,7 +153,7 @@ export default function VoiceSettings() {
   const [deviceVoice, setDeviceVoice] = useState(false);
   const [phoneSaveFailed, setPhoneSaveFailed] = useState(false);
   const [setupProvider, setSetupProvider] = useState<string | null>(null);
-  const showingDevice = deviceVoice && setupProvider !== provider;
+  const showingDevice = deviceVoice && setupProvider !== provider && !joltsVoice;
   const [deviceVoiceReady, setDeviceVoiceReady] = useState(!deviceSettings);
   const [callSounds, setCallSounds] = useState<boolean | null>(null);
   const [waitSound, setWaitSound] = useState<boolean | null>(null);
@@ -230,7 +233,7 @@ export default function VoiceSettings() {
     useCallback(() => {
       open();
       setSetupProvider(null);
-      if (!deviceSettings) return;
+      if (!deviceSettings || joltsVoice) return;
       const revision = ++deviceVoiceRevision.current;
       void loadDeviceVoiceEnabled()
         .then((value) => {
@@ -639,13 +642,13 @@ export default function VoiceSettings() {
   }
 
   const providerChoices = [
-    ...includedVoiceOption(status).map(({ value, label }) => ({
+    ...includedVoiceOption(status).map(({ value }) => ({
       key: value,
-      label,
+      label: joltsVoice ? t`Jolts voice` : t`Cloud default`,
       disabled: transcriptionOnly,
     })),
     ...catalog.map((entry) => ({ key: entry.id, label: entry.name })),
-    ...(deviceSettings ? [{ key: DEVICE_CHOICE, label: t`This device` }] : []),
+    ...(deviceSettings && !joltsVoice ? [{ key: DEVICE_CHOICE, label: t`This device` }] : []),
   ];
   const failure = error ?? loadError;
   const shownError = error ?? (status ? loadError : null);

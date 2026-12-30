@@ -62,13 +62,17 @@ export function groqKeyConfigured(): boolean {
   return Boolean(groqKey());
 }
 
+/** Qwen on the free Groq key allows 1000 output tokens a minute; a larger cap is refused with 429. */
+const QWEN_OUT = 800;
+const outputCap = (model: string) => (model.startsWith("qwen/") ? QWEN_OUT : MAX_OUT);
+
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
   if (isGemini(model)) return { max_tokens: 4096 };
   if (model === WEB_MODEL) return { max_completion_tokens: MAX_OUT, tools: [{ type: "browser_search" }] };
-  if (model === VISION_MODEL) return { max_completion_tokens: MAX_OUT };
+  if (model === VISION_MODEL) return { max_completion_tokens: QWEN_OUT };
   if (model.startsWith("qwen/")) {
-    return { temperature: 0.6, max_completion_tokens: MAX_OUT, top_p: 0.95, reasoning_effort: "default" };
+    return { temperature: 0.6, max_completion_tokens: QWEN_OUT, top_p: 0.95, reasoning_effort: "default" };
   }
   return { max_completion_tokens: MAX_OUT };
 }
@@ -273,7 +277,7 @@ async function replyOnce(
       if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(body.error?.message ?? ""))) {
         // Too big for this key's per-minute budget: send only the latest turns with a small cap.
         const short = [messages[0]!, ...messages.slice(1).slice(-6)].filter(Boolean);
-        const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: 1000 }).catch(() => null);
+        const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: Math.min(1000, outputCap(used)) }).catch(() => null);
         if (small?.ok) {
           const { raw, sources, finish } = await readStream(small as unknown as Response, onText);
           const text = withoutThinking(raw);
@@ -284,7 +288,7 @@ async function replyOnce(
       }
       if (res.status === 400) {
         // A model that rejects a setting or tool gets the plain request once.
-        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, isGemini(used) ? { max_tokens: 4096 } : { max_completion_tokens: MAX_OUT }).catch(() => null);
+        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, isGemini(used) ? { max_tokens: 4096 } : { max_completion_tokens: outputCap(used) }).catch(() => null);
         if (plain?.ok) {
           const { raw, sources } = await readStream(plain as unknown as Response, onText);
           const text = withoutThinking(raw);

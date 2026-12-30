@@ -49,6 +49,8 @@ jobs:
           mkdir -p ../../out/web && cp -R web-dist/. ../../out/web/
           cp ../../out/web/index.html ../../out/web/404.html
           touch ../../out/.nojekyll
+          # The Pages site root (jolts-updates branch /) opens the website in /web/.
+          printf '%s' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./web/"><title>jolts</title><script>location.replace("./web/"+location.hash)</script>' > ../../out/index.html
       - name: Publish to the jolts-updates branch
         run: |
           set -euo pipefail

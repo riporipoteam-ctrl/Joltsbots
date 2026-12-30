@@ -350,7 +350,7 @@ export default function General() {
           title={t`Language`}
           value={APP_LOCALE_LABELS[locale]}
         />
-        {false && appIcon?.supported ? (
+        {false && appIcon?.supported === true ? (
           <SettingsRow
             accessibilityRole="button"
             accessibilityLabel={t`App icon`}

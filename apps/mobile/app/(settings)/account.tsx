@@ -51,6 +51,7 @@ import {
 } from "../../components/settings/settings-group";
 import { SpendingLimitRow, useSpendingStatus } from "../../components/settings/spending-limit-row";
 import { JoltsUsageGroup } from "../../lib/jolts/usage-rows";
+import { currentIsAdmin } from "../../lib/jolts/plans";
 import { AccountInitial } from "../../components/ui/account-initial";
 import { AppMark } from "../../components/ui/app-mark";
 import { RowMenu } from "../../components/ui/row-menu";
@@ -608,6 +609,16 @@ export default function Account() {
               href: "/voice",
               icon: { ios: "speaker.wave.2", android: "volume-high-outline" },
             } as const,
+            {
+              title: t`Plans`,
+              href: "/plans",
+              icon: { ios: "crown", android: "star-outline" },
+            } as const,
+            {
+              title: t`Notifications`,
+              href: "/notifications",
+              icon: { ios: "bell", android: "notifications-outline" },
+            } as const,
             ...(messagingEnabled
               ? [
                   {
@@ -623,6 +634,16 @@ export default function Account() {
         <SettingsGroup>{shortcuts.map(settingsLink)}</SettingsGroup>
 
         <JoltsUsageGroup />
+
+        {me?.isAdmin || currentIsAdmin() ? (
+          <SettingsGroup>
+            {settingsLink({
+              title: t`Admin`,
+              href: "/admin",
+              icon: { ios: "wrench.and.screwdriver", android: "construct-outline" },
+            })}
+          </SettingsGroup>
+        ) : null}
 
         {focus !== "usage" ? (
           <>

@@ -3,6 +3,7 @@
 // Counting happens on the device, so it is a fair-use limit, not a hard server-side wall.
 import { get, ref, runTransaction } from "firebase/database";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
+import { limitsFor, type PlanId, type PlanLimits, planOf } from "./plans";
 
 export const LIMITS = { s2Monthly: 20, voiceDaily: 50, voiceWeekly: 150 } as const;
 
@@ -47,6 +48,8 @@ export type UsageStatus = {
   s2Used: number;
   voiceDayUsed: number;
   voiceWeekUsed: number;
+  plan: PlanId;
+  limits: PlanLimits;
 };
 
 export async function usageStatus(uid: string): Promise<UsageStatus> {
@@ -57,13 +60,15 @@ export async function usageStatus(uid: string): Promise<UsageStatus> {
     read(uid, "voiceDay", k.day),
     read(uid, "voiceWeek", k.week),
   ]);
-  return { msgWeekUsed, s2Used, voiceDayUsed, voiceWeekUsed };
+  const [plan, limits] = await Promise.all([planOf(uid), limitsFor(uid)]);
+  return { msgWeekUsed, s2Used, voiceDayUsed, voiceWeekUsed, plan, limits };
 }
 
 /** True and counted when an S2 message is still inside the month's free allowance. */
 export async function countS2Message(uid: string): Promise<boolean> {
   const k = periodKeys();
-  if ((await read(uid, "s2", k.month)) >= LIMITS.s2Monthly) return false;
+  const limits = await limitsFor(uid);
+  if ((await read(uid, "s2", k.month)) >= limits.s2Monthly) return false;
   await bump(uid, "s2", k.month);
   return true;
 }
@@ -75,12 +80,13 @@ export async function countVoiceMessage(): Promise<void> {
   const uid = firebaseAuth().currentUser?.uid;
   if (!uid) return;
   const k = periodKeys();
+  const limits = await limitsFor(uid);
   const [day, week] = await Promise.all([read(uid, "voiceDay", k.day), read(uid, "voiceWeek", k.week)]);
-  if (week >= LIMITS.voiceWeekly) {
-    throw new VoiceLimitError(`You've used all ${LIMITS.voiceWeekly} voice messages this week. They reset ${nextReset("week").toDateString()}.`);
+  if (week >= limits.voiceWeekly) {
+    throw new VoiceLimitError(`You've used all ${limits.voiceWeekly === 1_000_000 ? "the" : limits.voiceWeekly} voice messages this week. They reset ${nextReset("week").toDateString()}.`);
   }
-  if (day >= LIMITS.voiceDaily) {
-    throw new VoiceLimitError(`You've used all ${LIMITS.voiceDaily} voice messages today. They reset tomorrow.`);
+  if (day >= limits.voiceDaily) {
+    throw new VoiceLimitError(`You've used all ${limits.voiceDaily === 1_000_000 ? "the" : limits.voiceDaily} voice messages today. They reset tomorrow.`);
   }
   await Promise.all([bump(uid, "voiceDay", k.day), bump(uid, "voiceWeek", k.week)]);
 }

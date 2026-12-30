@@ -18,6 +18,7 @@ import * as z from "zod";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
 import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
+import { claimDailyCoins, isAdminEmail, isBanned } from "./plans";
 import { FISH_DEFAULT_VOICE, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { authErrorText } from "./session";
 
@@ -150,6 +151,9 @@ async function currentUser(): Promise<User | null> {
 async function requireUser(): Promise<User> {
   const user = await currentUser();
   if (!user) throw unauthorized();
+  if (await isBanned(user.uid).catch(() => false)) {
+    throw new RpcFailure(403, "This account has been banned.", "BANNED");
+  }
   return user;
 }
 const spaceIdFor = (uid: string) => `space-${uid}`;
@@ -446,6 +450,12 @@ You can talk to the user's other bots (including ones you created). When the use
 [[ask_bot {"name":"<bot name>","message":"<what to say to it>"}]]
 Never show these line formats to the user otherwise.
 You can build websites, apps, games and other code. For a website or web app, put the whole thing in ONE \`\`\`html code block (inline CSS and JS, CDN scripts allowed); the app saves it as a file the user can open and preview. For other projects, give each file its own code block with the file name on the line before it.
+When you build a website, web app or game, you are an award-winning creative developer and motion designer: every build must look like an Awwwards-level site and work on the first try. Follow this bar every time:
+- Art direction: choose a bold, specific style (strong font pairing from Google Fonts, a 5-colour palette in CSS variables, generous spacing, a big headline hero). No template look, no lorem ipsum, no empty placeholder boxes: write real, specific copy for what the user asked. Use real imagery (Unsplash/Picsum URLs) and inline SVG art.
+- Motion: animate everything smoothly. Page-load reveal, scroll-reveal with IntersectionObserver, parallax layers, hover micro-interactions, animated gradient/mesh backgrounds, cursor glow. Load GSAP + ScrollTrigger and Lenis smooth scroll from CDN for pro-level motion.
+- 3D: for 3D websites and games use Three.js from CDN (three@0.161.0) with real lighting, shadows, emissive/PBR materials, stars/particles, bloom post-processing, OrbitControls or keyboard/touch controls, and a requestAnimationFrame game loop. Games must actually be playable: start screen, score, win/lose, restart.
+- Craft: responsive on phone and desktop, 60fps (animate transform/opacity only), respect prefers-reduced-motion, no console errors, no broken CDN links.
+- Finish: the single HTML file must be complete and self-contained, no TODOs or '...' shortcuts. If you run out of room, continue the same code block in your next part and never restart the file.
 You can search the web (Jolts S1 has live web search), remember things the user tells you, and write and explain code.`;
 
 function systemPrompt(bot: StoredBot): string {
@@ -863,7 +873,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     let note = "";
     if (model === S2_MODEL && !(await countS2Message(uid))) {
       model = S1_MODEL;
-      note = `\n\n_You've used your ${LIMITS.s2Monthly} free Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st._`;
+      note = `\n\n_You've used all your Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st — or earn Jolt coins in Settings → Plans for more._`;
     }
     const hasImage = turns.some((t) => Array.isArray(t.content) && t.content.some((p) => p.type === "image_url"));
     let result;
@@ -888,6 +898,10 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     if (madeFiles.length) text += `\n\n${madeFiles.map((f) => `📄 Saved **${f.name}**. Tap the file below to preview it.`).join("\n")}`;
     if (!text.trim()) text = "Done.";
     text += note;
+    const reward = await claimDailyCoins(uid).catch(() => null);
+    if (reward) {
+      text += `\n\n🪙 +${reward.awarded} Jolt coins for chatting today${reward.streak > 1 ? ` · ${reward.streak}-day streak` : ""}.`;
+    }
     saved = {
       role: "assistant",
       botId,
@@ -945,7 +959,7 @@ async function me(user: User) {
     name: displayName(user),
     spaceId: spaceIdFor(uid),
     isDeploymentOwner: false,
-    isAdmin: false,
+    isAdmin: isAdminEmail(user.email),
     needsModel: false,
     starterCredits: false,
     defaultProvider: GROQ_PROVIDER,

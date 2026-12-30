@@ -20,8 +20,10 @@ const CAPPED = Symbol.for("rakazo.cappedText");
  * in the app gets them.
  */
 export function capTextScaling(reactNative: typeof ReactNative = require("react-native")) {
+  // The web build runs react-native-web: it has no font-size multiplier and its exports are read-only.
+  if ((reactNative as { Platform?: { OS?: string } }).Platform?.OS === "web") return;
   const { Text, TextInput } = reactNative;
-  if (CAPPED in Text) return;
+  if (!Text || !TextInput || CAPPED in Text) return;
   const CappedText = Object.assign(
     (props: TextProps) =>
       createElement(Text, {
@@ -38,6 +40,10 @@ export function capTextScaling(reactNative: typeof ReactNative = require("react-
       }),
     TextInput,
   );
-  Object.defineProperty(reactNative, "Text", { value: CappedText, enumerable: true });
-  Object.defineProperty(reactNative, "TextInput", { value: CappedTextInput, enumerable: true });
+  try {
+    Object.defineProperty(reactNative, "Text", { value: CappedText, enumerable: true });
+    Object.defineProperty(reactNative, "TextInput", { value: CappedTextInput, enumerable: true });
+  } catch {
+    // Read-only module exports (for example react-native-web): text scaling stays uncapped.
+  }
 }

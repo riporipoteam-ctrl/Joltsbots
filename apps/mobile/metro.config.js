@@ -55,11 +55,29 @@ function resolveFromApp(moduleName) {
 // API is served by a localStorage-backed stand-in there (lib/web/secure-store-web.ts).
 const secureStoreWeb = path.join(projectRoot, "lib", "web", "secure-store-web.ts");
 
-config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (platform === "web" && moduleName === "expo-secure-store") {
-    return { type: "sourceFile", filePath: secureStoreWeb };
+// On the web, react-native is served by react-native-web; pinning the native
+// react-native there leaks its BatchedBridge/NativeModules into the browser.
+const reactNativeWeb = (() => {
+  try {
+    return require.resolve("react-native-web/dist/index.js", { paths: [projectRoot] });
+  } catch {
+    return resolveFromApp("react-native-web");
   }
-  if (pinned.has(moduleName) || moduleName.startsWith("react-native/")) {
+})();
+
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (platform === "web") {
+    if (moduleName === "expo-secure-store") {
+      return { type: "sourceFile", filePath: secureStoreWeb };
+    }
+    if (moduleName === "react-native" && reactNativeWeb) {
+      return { type: "sourceFile", filePath: reactNativeWeb };
+    }
+  }
+  if (
+    pinned.has(moduleName) ||
+    (platform !== "web" && moduleName.startsWith("react-native/"))
+  ) {
     const filePath = resolveFromApp(moduleName);
     if (filePath) return { type: "sourceFile", filePath };
   }

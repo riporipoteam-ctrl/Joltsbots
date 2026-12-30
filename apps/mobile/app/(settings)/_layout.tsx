@@ -113,6 +113,9 @@ export default function SettingsLayout() {
       <Stack.Screen name="this-phone" options={glassHeaderOptions(t`This phone`)} />
       <Stack.Screen name="models" options={glassHeaderOptions(t`Models`)} />
       <Stack.Screen name="voice" options={glassHeaderOptions(t`Voice`)} />
+      <Stack.Screen name="plans" options={glassHeaderOptions(t`Plans`)} />
+      <Stack.Screen name="admin" options={glassHeaderOptions(t`Admin`)} />
+      <Stack.Screen name="notifications" options={glassHeaderOptions(t`Notifications`)} />
       <Stack.Screen name="wallet" options={glassHeaderOptions(t`Wallet`)} />
       <Stack.Screen name="spending-limit" options={glassHeaderOptions(t`Spending limit`)} />
       <Stack.Screen

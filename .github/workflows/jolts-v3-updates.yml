@@ -17,11 +17,14 @@ jobs:
     env:
       EXPO_PUBLIC_API_URL: https://jolts.example.com
       GROQ_PLAIN: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_PLAIN: ${{ secrets.GEMINI_API_KEY }}
       EXPO_PUBLIC_FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - name: Pack the Groq key so it is not plain text in web/JS bundles
-        run: echo "EXPO_PUBLIC_GROQ_KEY_X=$(printf %s "$GROQ_PLAIN" | base64 -w0 | rev)" >> "$GITHUB_ENV"
+        run: |
+          echo "EXPO_PUBLIC_GROQ_KEY_X=$(printf %s "$GROQ_PLAIN" | base64 -w0 | rev)" >> "$GITHUB_ENV"
+          echo "EXPO_PUBLIC_GEMINI_KEY_X=$(printf %s "$GEMINI_PLAIN" | base64 -w0 | rev)" >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup-workspace
         with:

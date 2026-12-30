@@ -4,7 +4,7 @@
     "slug": "rakazo",
     "owner": "inbox-zero",
     "scheme": "rakazo",
-    "version": "1.0.40",
+    "version": "1.0.41",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
@@ -110,7 +110,6 @@
       "./plugins/with-android-gradle-perf",
       "./plugins/with-agent-notifications",
       "./plugins/with-app-intents",
-      "./plugins/with-alternate-app-icons",
       "./plugins/with-apple-watch",
       "expo-apple-authentication"
     ],
@@ -170,7 +169,7 @@
         "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
       ],
       "package": "app.jolts.ios",
-      "versionCode": 10,
+      "versionCode": 11,
       "softwareKeyboardLayoutMode": "resize",
       "icon": "./assets/icon.png",
       "adaptiveIcon": {

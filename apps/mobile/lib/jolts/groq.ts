@@ -3,6 +3,12 @@
 import { fetch as expoFetch } from "expo/fetch";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+/** Hidden backup provider (Google Gemini free tier, OpenAI-compatible endpoint). Users still see Jolts S1/S2. */
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+const GEMINI_MAIN = "gemini:gemini-flash-latest";
+const GEMINI_LITE = "gemini:gemini-flash-lite-latest";
+const GEMINI_25 = "gemini:gemini-2.5-flash";
+const isGemini = (model: string) => model.startsWith("gemini:");
 
 /** Jolts S1: gpt-oss-20b with built-in web search. The default for every bot. */
 export const S1_MODEL = "openai/gpt-oss-20b+web";
@@ -43,6 +49,8 @@ export type Source = { title: string; url: string };
 export type Reply = { text: string; sources: Source[]; model: string };
 
 export class GroqError extends Error {}
+/** A backup model with no key in this build: skip it. */
+class SkipModel extends Error {}
 
 /**
  * Output cap per part. Free Groq keys allow ~6-8K tokens per minute and count prompt + this cap
@@ -56,6 +64,7 @@ export function groqKeyConfigured(): boolean {
 
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
+  if (isGemini(model)) return { max_tokens: 4096 };
   if (model === WEB_MODEL) return { max_completion_tokens: MAX_OUT, tools: [{ type: "browser_search" }] };
   if (model === VISION_MODEL) return { max_completion_tokens: MAX_OUT };
   if (model.startsWith("qwen/")) {
@@ -72,9 +81,17 @@ type Chunk = {
 };
 
 async function call(model: string, messages: ChatTurn[], extras: Record<string, unknown>) {
-  const key = groqKey();
-  if (!key) throw new GroqError("This build has no AI key, so bots cannot reply yet.");
-  return expoFetch(GROQ_URL, {
+  const gemini = isGemini(model);
+  const key = gemini ? geminiKey() : groqKey();
+  if (!key) {
+    if (gemini) throw new SkipModel();
+    throw new GroqError("This build has no AI key, so bots cannot reply yet.");
+  }
+  if (gemini && "max_completion_tokens" in extras) {
+    const { max_completion_tokens: cap, tools: _t, reasoning_effort: _r, top_p: _p, ...rest } = extras;
+    extras = { ...rest, max_tokens: cap };
+  }
+  return expoFetch(gemini ? GEMINI_URL : GROQ_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -82,7 +99,7 @@ async function call(model: string, messages: ChatTurn[], extras: Record<string, 
       Authorization: `Bearer ${key}`,
     },
     body: JSON.stringify({
-      model: model === WEB_MODEL ? "openai/gpt-oss-20b" : model,
+      model: gemini ? model.slice("gemini:".length) : model === WEB_MODEL ? "openai/gpt-oss-20b" : model,
       messages,
       stream: true,
       ...extras,
@@ -168,13 +185,14 @@ function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } },
 
 /** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
 function chainFor(model: string): string[] {
-  if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL];
+  // Pictures and files: every model in this chain can see images.
+  if (model === `${VISION_MODEL}#vision`) return [GEMINI_MAIN, VISION_MODEL, GEMINI_25, GEMINI_LITE];
   const first = normalizeModel(model);
-  const rest = [S1_MODEL, FALLBACK_MODEL, "openai/gpt-oss-120b", S2_MODEL].filter((m) => m !== first);
+  const rest = [GEMINI_MAIN, FALLBACK_MODEL, GEMINI_LITE, "openai/gpt-oss-120b", GEMINI_25, S2_MODEL, S1_MODEL].filter((m) => m !== first);
   return [first, ...rest];
 }
 
-const FRIENDLY_BUSY = "Jolts is extra busy right now. Give it a few seconds and send that again.";
+const FRIENDLY_BUSY = "Jolts couldn't answer just now. Send that again in a moment.";
 
 /** Streams the reply; onText gets the visible text so far. Retries rate limits and falls back across models. */
 /** Replies, and keeps going when a long answer hits the length cap (up to 3 more parts). */
@@ -187,16 +205,17 @@ export async function groqReply(
   let sources: Source[] = [];
   let used = model;
   let turns = messages;
-  for (let part = 0; part < 4; part++) {
+  for (let part = 0; part < 6; part++) {
     const prefix = total;
     const r = await replyOnce(used, turns, (t) => onText(prefix ? `${prefix}${t}` : t));
     total = prefix ? `${prefix}${r.text}` : r.text;
     sources = [...sources, ...r.sources].slice(0, 8);
-    used = r.model === VISION_MODEL && model.endsWith("#vision") ? model : r.model;
+    // A vision reply keeps going on the vision chain; any other keeps the model that answered.
+    used = model.endsWith("#vision") ? model : r.model;
     if (r.finish !== "length") break;
     turns = [...messages, { role: "assistant", content: total }, { role: "user", content: "Continue exactly where you stopped. Do not repeat anything." }];
   }
-  return { text: total, sources, model: used.replace("#vision", "") };
+  return { text: total, sources, model: isGemini(used) || used.endsWith("#vision") ? model.replace("#vision", "") : used };
 }
 
 async function replyOnce(
@@ -206,11 +225,12 @@ async function replyOnce(
 ): Promise<Reply & { finish?: string }> {
   let lastError = "";
   for (const used of chainFor(model || DEFAULT_MODEL)) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       let res: Awaited<ReturnType<typeof call>>;
       try {
         res = await call(used, messages, settingsFor(used));
       } catch (e) {
+        if (e instanceof SkipModel) break;
         if (e instanceof GroqError) throw e;
         lastError = "network";
         await sleep(600 * (attempt + 1));
@@ -233,7 +253,15 @@ async function replyOnce(
         }
       }
       const body = (await res.json().catch(() => ({}))) as ErrorBody;
-      if (res.status === 401) throw new GroqError("Jolts can't reach its AI right now. Please update the app.");
+      if (res.status === 401 || res.status === 403) {
+        // A refused key on one provider: the other provider may still answer.
+        lastError = String(res.status);
+        break;
+      }
+      if (res.status === 404) {
+        lastError = "404";
+        break;
+      }
       if (res.status === 429 || res.status >= 500) {
         lastError = String(res.status);
         // A long wait (daily token cap) is not worth retrying on this model; try the next one.
@@ -256,7 +284,7 @@ async function replyOnce(
       }
       if (res.status === 400) {
         // A model that rejects a setting or tool gets the plain request once.
-        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: MAX_OUT }).catch(() => null);
+        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, isGemini(used) ? { max_tokens: 4096 } : { max_completion_tokens: MAX_OUT }).catch(() => null);
         if (plain?.ok) {
           const { raw, sources } = await readStream(plain as unknown as Response, onText);
           const text = withoutThinking(raw);
@@ -267,7 +295,20 @@ async function replyOnce(
       break;
     }
   }
-  throw new GroqError(`${FRIENDLY_BUSY} (${String(lastError).slice(0, 80)})`);
+  if (typeof __DEV__ !== "undefined" && __DEV__) console.warn("jolts reply failed", lastError);
+  throw new GroqError(FRIENDLY_BUSY);
+}
+
+function geminiKey(): string | undefined {
+  const plain = process.env.EXPO_PUBLIC_GEMINI_API_KEY?.trim();
+  if (plain) return plain;
+  const packed = process.env.EXPO_PUBLIC_GEMINI_KEY_X?.trim();
+  if (!packed) return undefined;
+  try {
+    return fromBase64(packed.split("").reverse().join("")).trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The key, plain on native builds or reversed base64 on update/web bundles (keeps it out of scanners). */

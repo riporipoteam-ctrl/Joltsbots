@@ -3,13 +3,15 @@
 import { AppState } from "react-native";
 import * as Updates from "expo-updates";
 
+/** The JS version this bundle carries; bump with app.json "version" on every release. */
+export const JOLTS_JS_VERSION = "1.0.41";
 let busy = false;
 /** What the last update check did, shown in Settings so a stuck update can be diagnosed. */
 export let updateStatus = "not checked yet";
 export function runningVersionLabel(): string {
   const id = Updates.updateId ? Updates.updateId.slice(0, 8) : "built-in";
   const when = Updates.createdAt ? Updates.createdAt.toISOString().slice(0, 16).replace("T", " ") : "";
-  return `${id}${when ? ` · ${when}` : ""}${Updates.isEmergencyLaunch ? " · emergency launch" : ""}`;
+  return `jolts ${JOLTS_JS_VERSION} · ${id}${when ? ` · ${when}` : ""} · runtime ${Updates.runtimeVersion ?? "?"}${Updates.isEmergencyLaunch ? " · emergency launch" : ""}`;
 }
 export async function checkForJoltsUpdateNow(): Promise<string> {
   lastCheck = 0;

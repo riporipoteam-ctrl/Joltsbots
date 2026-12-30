@@ -19,6 +19,7 @@ jobs:
       EXPO_PUBLIC_API_URL: https://jolts.example.com
       EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       EXPO_PUBLIC_FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+      EXPO_PUBLIC_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       JOLTS_UPDATES_PLATFORM: ios
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -35,6 +36,8 @@ jobs:
           xcodebuild -version
       - name: Patch for Xcode 26.3
         run: python3 scripts/jolts-patch-xcode26.py
+      - name: Let in-app updates load from the static update host
+        run: node scripts/jolts-patch-expo-updates.mjs
       - name: Generate the iOS project
         run: pnpm --filter @rakazo/mobile exec expo prebuild --platform ios --clean
         env:

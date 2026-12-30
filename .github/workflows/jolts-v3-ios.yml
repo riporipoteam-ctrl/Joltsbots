@@ -20,6 +20,7 @@ jobs:
       # Empty when the secret is missing: the build still succeeds and the app says it has no AI key.
       EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       EXPO_PUBLIC_FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+      EXPO_PUBLIC_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       JOLTS_UPDATES_PLATFORM: ios
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -34,6 +35,8 @@ jobs:
           xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
+      - name: Let in-app updates load from the static update host
+        run: node scripts/jolts-patch-expo-updates.mjs
       - name: Generate the iOS project
         run: pnpm --filter @rakazo/mobile exec expo prebuild --platform ios --clean
         env:

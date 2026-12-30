@@ -4,6 +4,7 @@
 // server (computers, browser, integrations, billing, voice, ...) answers with an empty result the
 // screens already handle, or a plain "not available in jolts" error. Nothing is faked.
 import { BOT_COLORS, appContract } from "@rakazo/contracts";
+import { callIdFromClientNonce } from "@rakazo/core";
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -183,6 +184,8 @@ type StoredMessage = {
   replyTo?: string;
   botId?: string;
   callId?: string;
+  /** Files the bot made in this reply (websites, code), shown as previewable file cards. */
+  files?: { id: string; name: string; mimeType: string; size: number }[];
 };
 
 const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
@@ -298,7 +301,8 @@ function blocksFor(message: StoredMessage) {
   if (message.role === "error") text = `⚠️ ${text}`;
   const sources = (message.sources ?? []).filter((s) => s?.url);
   if (sources.length) text += `\n\nSources:\n${sources.map((s) => `- [${s.title || s.url}](${s.url})`).join("\n")}`;
-  return [{ kind: "text", text }];
+  const files = (message.files ?? []).filter((f) => f?.id).map((f) => ({ kind: "file", artifactId: f.id, mimeType: f.mimeType, name: f.name, size: Math.max(0, Math.floor(f.size || 0)) }));
+  return [{ kind: "text", text }, ...files];
 }
 
 function toMessage(threadId: string, botId: string, id: string, message: StoredMessage) {
@@ -435,9 +439,13 @@ function eventStream(url: string, threadId: string | null, cursor: number, signa
 // ---------------------------------------------------------------------------------------------
 // Sending: save the user's message, stream the bot's reply from Groq into the live feed, save it.
 
-const BOT_TOOLS = `You can create new bots (jolts) for the user. When the user asks you to make, create or add a bot, put this on its own line in your reply, filled in, and the app creates it:
+const BOT_TOOLS = `You can create new bots (jolts) for the user, but ONLY when the user's latest message explicitly asks you to make, create or add a new bot. Never for greetings, small talk, or when a bot with that name already exists. Then put this on its own line in your reply, filled in, and the app creates it:
 [[create_bot {"name":"<short name>","instructions":"<what the bot does and how it talks>","model":"S1"}]]
-Use "S2" only when the user asks for the stronger model. Create at most 3 bots per reply. Never show this line format to the user otherwise.
+Use "S2" only when the user asks for the stronger model. Create at most 3 bots per reply.
+You can talk to the user's other bots (including ones you created). When the user asks you to chat with, ask, or hand something to another bot, put this on its own line and the app sends it and shows that bot's answer:
+[[ask_bot {"name":"<bot name>","message":"<what to say to it>"}]]
+Never show these line formats to the user otherwise.
+You can build websites, apps, games and other code. For a website or web app, put the whole thing in ONE \`\`\`html code block (inline CSS and JS, CDN scripts allowed); the app saves it as a file the user can open and preview. For other projects, give each file its own code block with the file name on the line before it.
 You can search the web (Jolts S1 has live web search), remember things the user tells you, and write and explain code.`;
 
 function systemPrompt(bot: StoredBot): string {
@@ -595,7 +603,9 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
   if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
   const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
   const botId = input.botId;
-  const callId = input.clientNonce?.includes(":") ? input.clientNonce.split(":")[0] : undefined;
+  // Voice calls mark their turns with a "call:<callId>:<nonce>" clientNonce; the call screen waits
+  // for a bot reply carrying that same callId.
+  const callId = callIdFromClientNonce(input.clientNonce);
   const bot = await readBot(uid, botId);
   const chatId = await mainChatId(uid, botId, bot);
   const history = await readMessages(uid, chatId);
@@ -638,14 +648,89 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
 }
 
 const COMMAND = /\[\[create_bot\s*(\{[\s\S]*?\})\s*\]\]/g;
-/** Hides create_bot lines (finished or still streaming) from what the user sees. */
+const ASK = /\[\[ask_bot\s*(\{[\s\S]*?\})\s*\]\]/g;
+/** Only a message that asks for a new bot may create one ("hi" or "chat with him" never does). */
+const ASKS_FOR_BOT = /\b(create|make|add|build|set ?up|spin up|new)\b[^.?!\n]{0,60}\b(bot|bots|jolt|jolts|agent|assistant|helper)\b/i;
+/** Hides create_bot / ask_bot lines (finished or still streaming) from what the user sees. */
 function stripCommands(text: string): string {
-  return text.replace(COMMAND, "").replace(/\[\[create_bot[\s\S]*$/, "").replace(/\n{3,}/g, "\n\n").trim();
+  return text
+    .replace(COMMAND, "")
+    .replace(ASK, "")
+    .replace(/\[\[(create_bot|ask_bot)[\s\S]*$/, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Bots talking to bots: each ask_bot line sends the message to that bot and returns its answer. */
+async function runAskCommands(uid: string, fromName: string, text: string): Promise<string[]> {
+  const out: string[] = [];
+  const bots = Object.entries(await readBots(uid));
+  for (const match of text.matchAll(ASK)) {
+    if (out.length >= 2) break;
+    try {
+      const args = JSON.parse(match[1]!) as { name?: unknown; message?: unknown };
+      const name = typeof args.name === "string" ? args.name.trim().toLowerCase() : "";
+      const message = typeof args.message === "string" ? args.message.slice(0, 4000) : "";
+      const hit = bots.find(([, b]) => (b.name ?? "").trim().toLowerCase() === name);
+      if (!hit || !message) continue;
+      const [, other] = hit;
+      const answer = await groqReply(modelIdOf(other), [
+        { role: "system", content: `${systemPrompt(other)}\n\nAnother bot, ${fromName}, is messaging you on the user's behalf. Answer it directly and briefly.` },
+        { role: "user", content: message },
+      ]);
+      out.push(`**${other.name} → ${fromName}:** ${stripCommands(answer.text)}`);
+    } catch {
+      // That bot could not answer right now; the reply goes on without it.
+    }
+  }
+  return out;
+}
+
+/** Websites and code the bot wrote become files the user can open and preview in the app. */
+async function saveCodeFiles(uid: string, botId: string, text: string): Promise<NonNullable<StoredMessage["files"]>> {
+  const files: NonNullable<StoredMessage["files"]> = [];
+  const blocks = [...text.matchAll(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g)];
+  let n = 0;
+  for (const [, before, langRaw, body] of blocks) {
+    if (files.length >= 4 || !body || body.trim().length < 80) continue;
+    const lang = (langRaw ?? "").toLowerCase();
+    const named = (before ?? "").match(/([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i)?.[1];
+    const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+    if (!isHtml && !named) continue;
+    n++;
+    const name = named ?? (n === 1 ? "website.html" : `website-${n}.html`);
+    const mimeType = isHtml ? "text/html" : /\.json$/i.test(name) ? "application/json" : "text/plain";
+    try {
+      const data = toBase64(body);
+      if (data.length > MAX_FILE_B64) continue;
+      const created = push(dbRef("users", uid, "files"));
+      const file: StoredFile = { name, mimeType, data, size: Math.floor((data.length * 3) / 4), createdAt: Date.now(), botId, byBot: true };
+      await set(created, file);
+      files.push({ id: created.key as string, name, mimeType, size: file.size });
+    } catch {
+      // Not saved; the code is still in the message.
+    }
+  }
+  return files;
+}
+
+function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!, b = bytes[i + 1], c = bytes[i + 2];
+    out += abc[a >> 2]! + abc[((a & 3) << 4) | ((b ?? 0) >> 4)]!;
+    out += b === undefined ? "=" : abc[((b & 15) << 2) | ((c ?? 0) >> 6)]!;
+    out += c === undefined ? "=" : abc[c & 63]!;
+  }
+  return out;
 }
 
 /** Bots creating bots: each create_bot line in a reply becomes a real bot, through the same path as New Bot. */
-async function runBotCommands(uid: string, text: string): Promise<string[]> {
+async function runBotCommands(uid: string, text: string, asked: string): Promise<string[]> {
   const made: string[] = [];
+  if (!ASKS_FOR_BOT.test(asked)) return made;
   const taken = new Set(Object.values(await readBots(uid)).map((b) => (b.name ?? "").trim().toLowerCase()));
   for (const match of text.matchAll(COMMAND)) {
     if (made.length >= 3) break;
@@ -668,7 +753,7 @@ async function runBotCommands(uid: string, text: string): Promise<string[]> {
 }
 
 // Attachments: files are kept with the user's data (Realtime Database, no paid storage needed).
-type StoredFile = { name: string; mimeType: string; data: string; size: number; createdAt: number; botId?: string };
+type StoredFile = { name: string; mimeType: string; data: string; size: number; createdAt: number; botId?: string; byBot?: boolean };
 const MAX_FILE_B64 = 1_400_000; // about 1 MB
 
 async function createArtifact(uid: string, input: Input) {
@@ -792,9 +877,15 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     } else {
       result = await groqReply(model, turns, (partial) => showReal(stripCommands(partial)));
     }
-    const made = await runBotCommands(uid, result.text);
+    const lastUser = [...turns].reverse().find((t) => t.role === "user");
+    const asked = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
+    const made = await runBotCommands(uid, result.text, asked);
+    const answers = await runAskCommands(uid, bot.name || "jolts", result.text);
+    const madeFiles = await saveCodeFiles(uid, botId, result.text);
     let text = stripCommands(result.text);
-    if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Find it in your bots list.`).join("\n")}`;
+    if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Open it from your bots list, or ask me to message it.`).join("\n")}`;
+    if (answers.length) text += `\n\n${answers.join("\n\n")}`;
+    if (madeFiles.length) text += `\n\n${madeFiles.map((f) => `📄 Saved **${f.name}**. Tap the file below to preview it.`).join("\n")}`;
     if (!text.trim()) text = "Done.";
     text += note;
     saved = {
@@ -806,6 +897,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       seq: replySeq,
       model: result.model,
       ...(result.sources.length ? { sources: result.sources } : {}),
+      ...(madeFiles.length ? { files: madeFiles } : {}),
     };
   } catch (error) {
     saved = {
@@ -1276,6 +1368,27 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       return sendToBot(uid, input);
     case "artifacts/create":
       return createArtifact(uid, input);
+    case "artifacts/get": {
+      const id = s(input.artifactId) ?? "-";
+      const file = (await get(dbRef("users", uid, "files", id))).val() as StoredFile | null;
+      if (!file) throw new RpcFailure(404, "That file is gone.", "NOT_FOUND");
+      return { ...toArtifact(id, file), contentBase64: file.data };
+    }
+    case "artifacts/list":
+    case "artifacts/listSpace": {
+      const all = ((await get(dbRef("users", uid, "files")).catch(() => null))?.val() ?? {}) as Record<string, StoredFile>;
+      const botId = s(input.botId);
+      const rows = Object.entries(all)
+        .filter(([, f]) => f && (!botId || f.botId === botId) && (!input.madeByBots || f.byBot))
+        .sort((a, b) => (b[1].createdAt ?? 0) - (a[1].createdAt ?? 0))
+        .slice(0, 60)
+        .map(([id, f]) => ({ ...toArtifact(id, f), versionCount: 1 }));
+      return proc === "artifacts/list" ? rows.map(({ versionCount: _v, ...r }) => r) : { items: rows, nextCursor: null };
+    }
+    case "artifacts/remove": {
+      await remove(dbRef("users", uid, "files", s(input.artifactId) ?? "-"));
+      return { ok: true };
+    }
     case "threads/react": {
       // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
       const botId = s(input.botId);

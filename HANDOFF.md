@@ -1,4 +1,42 @@
-# jolts — handoff (written 2026-12-29 22:05 CET)
+# jolts — handoff (updated 2026-12-30, version 1.0.41)
+
+## 0. Latest state (read first)
+
+**Why "nothing got fixed" on the phone:** in-app updates never applied. expo-updates (SDK 58) refuses any
+manifest response without an `expo-protocol-version` header (`Update.swift`: `legacyManifestInstantiationInvalid`),
+and raw.githubusercontent.com / GitHub Pages can't send headers. Every update check failed, so phones kept running
+the JS embedded in the ipa they installed (the user's phone: 1.0.36 embedded).
+
+**Fix (1.0.41):** `scripts/jolts-patch-expo-updates.mjs` patches expo-updates' native code (iOS
+`ResponseHeaderData.swift`, Android `ResponseHeaderData.kt`) so a missing header means protocol 0. It runs in
+`jolts-v3-ios.yml`, `jolts-v3-ios-intel.yml`, `jolts-v3-android.yml` before prebuild. This is a native change:
+**the user must install the 1.0.41 ipa once**; after that, JS changes pushed to `jolts-firebase` arrive in-app
+(update workflow → `jolts-updates` branch → `ios/manifest.json`, runtime `jolts-3`). Settings → Usage shows
+"jolts <JS version> · <update id> · runtime …" plus the last update-check result (tap to check).
+Bump `JOLTS_JS_VERSION` in `lib/jolts/self-update.ts` together with app.json `version`.
+Bump `JOLTS_RUNTIME` in app.config.ts only when native code changes (then a new ipa is required).
+
+**Replies:** `lib/jolts/groq.ts` now falls back across Groq models **and Google Gemini** (repo secret
+`GEMINI_API_KEY`, the one the `main` branch uses; packed as `EXPO_PUBLIC_GEMINI_KEY_X` in update/web bundles,
+plain `EXPO_PUBLIC_GEMINI_API_KEY` in native builds). Users only ever see Jolts S1/S2. Messages with pictures go to
+Gemini first, then Groq qwen vision. Long answers continue up to 6 parts. No raw error codes are shown.
+
+**Voice calls:** the "Thinking… forever" bug was the call id: the client sends `call:<callId>:<nonce>` and the
+adapter took `"call"` as the id, so the call screen never matched the reply. Now uses `callIdFromClientNonce`.
+Fish Audio key secret `FISH_AUDIO_API_KEY` is set (CI logs show it present).
+
+**Bots:** create_bot only runs when the user's latest message asks for a new bot (regex `ASKS_FOR_BOT`), and
+is idempotent by name. New `[[ask_bot {"name","message"}]]` lets a bot message another bot and show its answer.
+**Artifacts:** html code blocks (and named code files) in replies are saved as files (RTDB `users/<uid>/files`)
+and shown as file cards that open in the in-app preview; `artifacts/get|list|listSpace|remove` implemented.
+**Settings:** model/provider screens replaced by a locked "built in" view; App icon (Rakazo alternates) removed.
+
+Not done / blocked (see final report): Google sign-in (needs owner to enable Google provider in Firebase console
+and create OAuth client IDs; the Rakazo social sign-in path is server-based), Apple sign-in (paid Apple Developer
+account), GitHub/Gmail integrations (need an OAuth app client ID from the owner), new spaces, per-bot computers.
+Adapter tests (`server.test.ts`) were not re-run in 1.0.41 (no local install); CI builds don't run tests.
+
+## (older notes from 2026-12-29 below)
 
 Read this first. It says where everything is, what works, what's broken, and what to do next, in order.
 

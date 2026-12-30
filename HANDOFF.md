@@ -36,6 +36,19 @@ and create OAuth client IDs; the Rakazo social sign-in path is server-based), Ap
 account), GitHub/Gmail integrations (need an OAuth app client ID from the owner), new spaces, per-bot computers.
 Adapter tests (`server.test.ts`) were not re-run in 1.0.41 (no local install); CI builds don't run tests.
 
+**CI for bb01a5e (1.0.41), 2026-12-30:** iOS xcode-27 run 52772908895 succeeded and published
+release jolts-v3-ios/jolts.ipa (16:13 CET; Info.plist 1.0.41; Expo.plist updates enabled, runtime jolts-3).
+Intel duplicate 52772908911 cancelled. Android 52772908987 succeeded, so jolts-v3-android/jolts.apk is published.
+Update run 52772909120 succeeded: ios/manifest.json on jolts-updates points at the 1.0.41 bundle (hash verified).
+Website was exported into jolts-updates/web, but **GitHub Pages is not enabled** (404). Owner: Settings → Pages →
+Deploy from branch → `jolts-updates` / root → URL https://riporipoteam-ctrl.github.io/Joltsbots/web/
+
+Next steps: (1) user installs the 1.0.41 ipa, then checks Settings → Usage → App version for the update status;
+(2) enable Pages; (3) Google sign-in: enable the Google provider in Firebase console (ripoai-dff5d → Authentication →
+Sign-in method) and create iOS/Web OAuth client IDs, then wire Firebase signInWithPopup (web) / ID-token sign-in
+(native) into authRoute; (4) GitHub integration: owner creates a GitHub OAuth App with device flow enabled and gives
+its client ID; (5) spaces/create is still "not available"; (6) re-run server.test.ts after pnpm install.
+
 ## (older notes from 2026-12-29 below)
 
 Read this first. It says where everything is, what works, what's broken, and what to do next, in order.

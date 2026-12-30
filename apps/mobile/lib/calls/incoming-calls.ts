@@ -556,6 +556,8 @@ subscribeCall(() => {
 });
 
 export function startIncomingCalls() {
+  // Calls and push notifications are native-only; the web app has neither.
+  if (Platform.OS === "web") return () => undefined;
   running = true;
   const controller = new AbortController();
   feed = controller;

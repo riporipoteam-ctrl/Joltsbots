@@ -2,6 +2,7 @@ import * as Notifications from "expo-notifications";
 import { router, useNavigationContainerRef } from "expo-router";
 import { CommonActions } from "expo-router/react-navigation";
 import { useEffect } from "react";
+import { Platform } from "react-native";
 import { currentSessionGeneration, snapshotSessionToken } from "../api/session";
 import { findChatStack } from "../navigation/chat-stack";
 import { closeSettingsSheet } from "../settings/settings-sheet";
@@ -136,10 +137,11 @@ export async function openNotificationResponse(
 /** Opens the thread for a notification tap, including the tap that cold-started the app. */
 export function useNotificationResponses(enabled: boolean): void {
   const navigation = useNavigationContainerRef();
-  const lastResponse = Notifications.useLastNotificationResponse();
+  // expo-notifications has no web implementation and its hook throws there; the website has no push taps.
+  const lastResponse = Platform.OS === "web" ? null : Notifications.useLastNotificationResponse();
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || Platform.OS === "web") return;
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       void openNotificationResponse(response, navigation);
     });

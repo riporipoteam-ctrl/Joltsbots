@@ -190,18 +190,29 @@ async function readStream(res: Response, onText: (text: string) => void): Promis
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } }, attempt: number): number {
+function retryAfterMs(
+  res: { headers?: { get?: (k: string) => string | null } },
+  attempt: number,
+  message = "",
+): number {
   const header = Number(res.headers?.get?.("retry-after"));
-  const base = Number.isFinite(header) && header > 0 ? header * 1000 : 800 * 2 ** attempt;
-  return Math.min(base, 6000);
+  if (Number.isFinite(header) && header > 0) return Math.min(header * 1000, 30_000);
+  // Groq often puts the wait in the error text instead of a header: "try again in 7.5s".
+  const said = /try again in ([0-9.]+)\s*(ms|s|m)/i.exec(message);
+  if (said) {
+    const unit = said[2] === "ms" ? 1 : said[2] === "m" ? 60_000 : 1000;
+    const value = Number(said[1]) * unit;
+    if (Number.isFinite(value) && value > 0) return Math.min(value + 300, 30_000);
+  }
+  return Math.min(800 * 2 ** attempt, 6000);
 }
 
-/** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
+/** Order of models tried for one reply: the bot's own, then other models on the same free key. */
 function chainFor(model: string): string[] {
   // Pictures and files: every model in this chain can see images.
-  if (model === `${VISION_MODEL}#vision`) return [GEMINI_MAIN, VISION_MODEL, GEMINI_25, GEMINI_LITE];
+  if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL, GEMINI_MAIN, GEMINI_25, GEMINI_LITE];
   const first = normalizeModel(model);
-  const rest = [GEMINI_MAIN, FALLBACK_MODEL, GEMINI_LITE, "openai/gpt-oss-120b", GEMINI_25, S2_MODEL, S1_MODEL].filter((m) => m !== first);
+  const rest = [FALLBACK_MODEL, "openai/gpt-oss-120b", S2_MODEL, S1_MODEL, GEMINI_MAIN, GEMINI_LITE, GEMINI_25].filter((m) => m !== first);
   return [first, ...rest];
 }
 
@@ -220,7 +231,22 @@ export async function groqReply(
   let turns = messages;
   for (let part = 0; part < 6; part++) {
     const prefix = total;
-    const r = await replyOnce(used, turns, (t) => onText(prefix ? `${prefix}${t}` : t));
+    let shown = "";
+    let r: Reply & { finish?: string };
+    try {
+      r = await replyOnce(used, turns, (t) => {
+        shown = t;
+        onText(prefix ? `${prefix}${t}` : t);
+      });
+    } catch (e) {
+      // A long answer that was cut off by the rate limit still reaches the user instead of an error.
+      const partial = prefix ? `${prefix}${shown}` : shown;
+      if (partial.trim()) {
+        total = partial;
+        break;
+      }
+      throw e;
+    }
     total = prefix ? `${prefix}${r.text}` : r.text;
     sources = [...sources, ...r.sources].slice(0, 8);
     // A vision reply keeps going on the vision chain; any other keeps the model that answered.
@@ -238,7 +264,7 @@ async function replyOnce(
 ): Promise<Reply & { finish?: string }> {
   let lastError = "";
   for (const used of chainFor(model || DEFAULT_MODEL)) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       let res: Awaited<ReturnType<typeof call>>;
       try {
         res = await call(used, messages, settingsFor(used));
@@ -258,14 +284,15 @@ async function replyOnce(
           break;
         } catch (e) {
           lastError = e instanceof Error ? e.message : "stream";
-          if (/rate|limit|capacity|overload/i.test(lastError)) {
-            await sleep(retryAfterMs(res, attempt));
+          if (/rate|limit|capacity|overload/i.test(lastError) && attempt < 2) {
+            await sleep(retryAfterMs(res, attempt, lastError));
             continue;
           }
           break;
         }
       }
       const body = (await res.json().catch(() => ({}))) as ErrorBody;
+      const bodyMessage = body.error?.message ?? "";
       if (res.status === 401 || res.status === 403) {
         // A refused key on one provider: the other provider may still answer.
         lastError = String(res.status);
@@ -277,16 +304,15 @@ async function replyOnce(
       }
       if (res.status === 429 || res.status >= 500) {
         lastError = String(res.status);
-        // A long wait (daily token cap) is not worth retrying on this model; try the next one.
-        const wait = retryAfterMs(res, attempt);
-        if (Number(res.headers?.get?.("retry-after")) > 10) break;
-        await sleep(wait);
+        if (attempt >= 2) break;
+        // Free-tier limits reset per minute: wait out short windows instead of giving up.
+        await sleep(retryAfterMs(res, attempt, bodyMessage));
         continue;
       }
-      if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(body.error?.message ?? ""))) {
-        // Too big for this key's per-minute budget: send only the latest turns with a small cap.
-        const short = [messages[0]!, ...messages.slice(1).slice(-6)].filter(Boolean);
-        const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: Math.min(1000, outputCap(used)) }).catch(() => null);
+      if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(bodyMessage))) {
+        // Too big for this key's per-minute budget: send only the system prompt and latest turn, small cap.
+        const short = [messages[0]!, ...messages.slice(1).slice(-1)].filter(Boolean);
+        const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: Math.min(900, outputCap(used)) }).catch(() => null);
         if (small?.ok) {
           const { raw, sources, finish } = await readStream(small as unknown as Response, onText);
           const text = withoutThinking(raw);
@@ -304,7 +330,7 @@ async function replyOnce(
           if (text) return { text, sources, model: used };
         }
       }
-      lastError = body.error?.message || String(res.status);
+      lastError = bodyMessage || String(res.status);
       break;
     }
   }

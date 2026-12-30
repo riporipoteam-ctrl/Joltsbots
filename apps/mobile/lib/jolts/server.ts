@@ -606,6 +606,62 @@ async function sendToGroup(uid: string, input: { groupId?: string; text?: string
   return { seq: userSeq, runId, taskId: runId };
 }
 
+/** Keeps each request inside the free tier's small tokens-per-minute budget. */
+const MAX_TURN_CHARS = 6000;
+const MAX_HISTORY_CHARS = 20000;
+const MAX_CARRIED_FILE = 24000;
+
+function clipText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n… (${text.length - max} more characters omitted)`;
+}
+
+/** The newest website/code file the bot made earlier in this chat, as text. */
+async function lastMadeFile(uid: string, history: [string, StoredMessage][]): Promise<{ name: string; text: string } | null> {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const [, m] = history[i]!;
+    if (m.role !== "assistant") continue;
+    const f = m.files?.[0];
+    if (!f) return null;
+    const stored = (await get(dbRef("users", uid, "files", f.id)).catch(() => null))?.val() as StoredFile | null;
+    if (!stored?.data) return null;
+    return { name: stored.name, text: decodeText(stored.data) };
+  }
+  return null;
+}
+
+const FOLLOW_UP = /\b(it|that|this|them|those|website|site|page|file|code|game|app|better|improve|upgrade|fix|change|edit|update|redesign|tweak|add|remove|make|more)\b/i;
+
+/** History + the user's new message, shrunk to fit the free token budget; carries the current file on follow-ups. */
+async function turnsFor(
+  uid: string,
+  history: [string, StoredMessage][],
+  bot: StoredBot,
+  typed: string,
+  files: (StoredFile & { id: string })[],
+): Promise<ChatTurn[]> {
+  const past = history.filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo).slice(-30);
+  const kept: ChatTurn[] = [];
+  let budget = MAX_HISTORY_CHARS;
+  for (let i = past.length - 1; i >= 0; i--) {
+    const [, m] = past[i]!;
+    const content = clipText(m.text ?? "", MAX_TURN_CHARS);
+    if (!content) continue;
+    if (content.length > budget) break;
+    budget -= content.length;
+    kept.unshift({ role: m.role as "user" | "assistant", content });
+  }
+  let current: ChatTurn["content"] = withFiles(typed, files);
+  if (!files.length && FOLLOW_UP.test(typed)) {
+    const file = await lastMadeFile(uid, past);
+    if (file) {
+      const code = clipText(file.text, MAX_CARRIED_FILE);
+      current = `${typed}\n\n--- Your last saved file ${file.name} (the current version; when changing it, rewrite the whole file in one code block) ---\n${code}`;
+    }
+  }
+  return [{ role: "system", content: systemPrompt(bot) }, ...kept, { role: "user", content: current }];
+}
+
 async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
   if (input.groupId && !input.sideThreadId) return sendToGroup(uid, input);
   if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
@@ -645,14 +701,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
     ...(callId ? { callId } : {}),
   });
   const runId = `run-${userSeq}`;
-  const turns: ChatTurn[] = [
-    { role: "system", content: systemPrompt(bot) },
-    ...history
-      .filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo)
-      .slice(-30)
-      .map(([, m]) => ({ role: m.role as "user" | "assistant", content: m.text ?? "" })),
-    { role: "user", content: withFiles(typed, files) },
-  ];
+  const turns = await turnsFor(uid, history, bot, typed, files);
   if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, no lists, no markdown, no links.` };
   void reply(uid, botId, chatId, bot, turns, runId, undefined, callId);
   return { seq: userSeq, runId, taskId: runId };
@@ -723,6 +772,22 @@ async function saveCodeFiles(uid: string, botId: string, text: string): Promise<
     }
   }
   return files;
+}
+
+/** Removes code blocks that were saved as files from the chat text, so the reply is prose + the file card. */
+function withoutSavedCode(text: string): string {
+  return text
+    .replace(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g, (whole, before: string, langRaw: string, body: string) => {
+      if (!body || body.trim().length < 80) return whole;
+      const lang = (langRaw ?? "").toLowerCase();
+      const named = (before ?? "").match(
+        /([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i,
+      )?.[1];
+      const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+      return isHtml || named ? "\n" : whole;
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function toBase64(text: string): string {
@@ -894,6 +959,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     const answers = await runAskCommands(uid, bot.name || "jolts", result.text);
     const madeFiles = await saveCodeFiles(uid, botId, result.text);
     let text = stripCommands(result.text);
+    if (madeFiles.length) text = withoutSavedCode(text);
     if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Open it from your bots list, or ask me to message it.`).join("\n")}`;
     if (answers.length) text += `\n\n${answers.join("\n\n")}`;
     if (madeFiles.length) text += `\n\n${madeFiles.map((f) => `📄 Saved **${f.name}**. Tap the file below to preview it.`).join("\n")}`;

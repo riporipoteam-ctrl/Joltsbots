@@ -44,18 +44,24 @@ export type Reply = { text: string; sources: Source[]; model: string };
 
 export class GroqError extends Error {}
 
+/**
+ * Output cap per part. Free Groq keys allow ~6-8K tokens per minute and count prompt + this cap
+ * against it, so a big cap makes every request fail (413). Long answers continue in more parts.
+ */
+const MAX_OUT = 2000;
+
 export function groqKeyConfigured(): boolean {
   return Boolean(groqKey());
 }
 
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
-  if (model === WEB_MODEL) return { max_completion_tokens: 8192, tools: [{ type: "browser_search" }] };
-  if (model === VISION_MODEL) return { max_completion_tokens: 8192 };
+  if (model === WEB_MODEL) return { max_completion_tokens: MAX_OUT, tools: [{ type: "browser_search" }] };
+  if (model === VISION_MODEL) return { max_completion_tokens: MAX_OUT };
   if (model.startsWith("qwen/")) {
-    return { temperature: 0.6, max_completion_tokens: 8192, top_p: 0.95, reasoning_effort: "default" };
+    return { temperature: 0.6, max_completion_tokens: MAX_OUT, top_p: 0.95, reasoning_effort: "default" };
   }
-  return { max_completion_tokens: 8192 };
+  return { max_completion_tokens: MAX_OUT };
 }
 
 type ErrorBody = { error?: { message?: string; code?: string } };
@@ -162,9 +168,9 @@ function retryAfterMs(res: { headers?: { get?: (k: string) => string | null } },
 
 /** Order of models tried for one reply: the bot's own, then lighter ones that are usually free of rate limits. */
 function chainFor(model: string): string[] {
-  if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL, "meta-models/muse-spark-open"];
+  if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL];
   const first = normalizeModel(model);
-  const rest = [S1_MODEL, FALLBACK_MODEL, "llama-3.1-8b-instant", S2_MODEL].filter((m) => m !== first);
+  const rest = [S1_MODEL, FALLBACK_MODEL, "openai/gpt-oss-120b", S2_MODEL].filter((m) => m !== first);
   return [first, ...rest];
 }
 
@@ -236,9 +242,21 @@ async function replyOnce(
         await sleep(wait);
         continue;
       }
+      if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(body.error?.message ?? ""))) {
+        // Too big for this key's per-minute budget: send only the latest turns with a small cap.
+        const short = [messages[0]!, ...messages.slice(1).slice(-6)].filter(Boolean);
+        const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: 1000 }).catch(() => null);
+        if (small?.ok) {
+          const { raw, sources, finish } = await readStream(small as unknown as Response, onText);
+          const text = withoutThinking(raw);
+          if (text) return { text, sources, model: used, finish };
+        }
+        lastError = "413";
+        break;
+      }
       if (res.status === 400) {
         // A model that rejects a setting or tool gets the plain request once.
-        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: 8192 }).catch(() => null);
+        const plain = await call(used === S1_MODEL ? FALLBACK_MODEL : used, messages, { max_completion_tokens: MAX_OUT }).catch(() => null);
         if (plain?.ok) {
           const { raw, sources } = await readStream(plain as unknown as Response, onText);
           const text = withoutThinking(raw);
@@ -249,8 +267,7 @@ async function replyOnce(
       break;
     }
   }
-  void lastError;
-  throw new GroqError(FRIENDLY_BUSY);
+  throw new GroqError(`${FRIENDLY_BUSY} (${String(lastError).slice(0, 80)})`);
 }
 
 /** The key, plain on native builds or reversed base64 on update/web bundles (keeps it out of scanners). */
@@ -260,8 +277,26 @@ function groqKey(): string | undefined {
   const packed = process.env.EXPO_PUBLIC_GROQ_KEY_X?.trim();
   if (!packed) return undefined;
   try {
-    return atob(packed.split("").reverse().join("")).trim() || undefined;
+    return fromBase64(packed.split("").reverse().join("")).trim() || undefined;
   } catch {
     return undefined;
   }
+}
+
+function fromBase64(b64: string): string {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const ch of b64.replace(/=+$/, "")) {
+    const i = abc.indexOf(ch);
+    if (i < 0) continue;
+    value = (value << 6) | i;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += String.fromCharCode((value >> bits) & 0xff);
+    }
+  }
+  return out;
 }

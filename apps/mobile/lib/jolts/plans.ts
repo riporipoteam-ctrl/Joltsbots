@@ -214,6 +214,23 @@ export async function listUsers(): Promise<AdminUser[]> {
       msgWeekUsed: latest(usage.msgWeek),
     });
   }
+  // The signed-in owner is always listed, even before any other record was written.
+  const auth = firebaseAuth().currentUser;
+  if (auth && !users.some((u) => u.uid === auth.uid)) {
+    const mine = (all?.[auth.uid] ?? {}) as Record<string, unknown>;
+    users.push({
+      uid: auth.uid,
+      email: auth.email ?? "",
+      name: auth.displayName ?? "",
+      plan: normalizePlan(mine.plan),
+      coins: typeof mine.coins === "number" ? (mine.coins as number) : 0,
+      banned: mine.banned === true,
+      s2Used: 0,
+      voiceDayUsed: 0,
+      voiceWeekUsed: 0,
+      msgWeekUsed: 0,
+    });
+  }
   return users.sort((a, b) => (a.email || a.uid).localeCompare(b.email || b.uid));
 }
 

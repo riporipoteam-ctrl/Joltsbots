@@ -216,6 +216,8 @@ function chainFor(model: string): string[] {
   return [first, ...rest];
 }
 
+const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.";
+
 const FRIENDLY_BUSY = "Jolts couldn't answer just now. Send that again in a moment.";
 
 /** Streams the reply; onText gets the visible text so far. Retries rate limits and falls back across models. */
@@ -229,7 +231,7 @@ export async function groqReply(
   let sources: Source[] = [];
   let used = model;
   let turns = messages;
-  for (let part = 0; part < 6; part++) {
+  for (let part = 0; part < 13; part++) {
     const prefix = total;
     let shown = "";
     let r: Reply & { finish?: string };
@@ -239,20 +241,29 @@ export async function groqReply(
         onText(prefix ? `${prefix}${t}` : t);
       });
     } catch (e) {
-      // A long answer that was cut off by the rate limit still reaches the user instead of an error.
+      // A long answer that was cut off (rate limit, dropped stream) must not stop mid-code:
+      // keep what was already written and ask the model to continue in another part.
       const partial = prefix ? `${prefix}${shown}` : shown;
-      if (partial.trim()) {
-        total = partial;
-        break;
+      if (!partial.trim() || part >= 12) {
+        if (partial.trim()) {
+          total = partial;
+          break;
+        }
+        throw e;
       }
-      throw e;
+      total = partial;
+      await sleep(900 * (part + 1));
+      turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
+      continue;
     }
     total = prefix ? `${prefix}${r.text}` : r.text;
     sources = [...sources, ...r.sources].slice(0, 8);
     // A vision reply keeps going on the vision chain; any other keeps the model that answered.
     used = model.endsWith("#vision") ? model : r.model;
-    if (r.finish !== "length") break;
-    turns = [...messages, { role: "assistant", content: total }, { role: "user", content: "Continue exactly where you stopped. Do not repeat anything." }];
+    // "length" means the output cap was hit; a missing finish_reason means the stream was cut.
+    if (r.finish !== "length" && r.finish !== undefined) break;
+    if (part >= 12 || total.length > 60000) break;
+    turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
   }
   return { text: total, sources, model: isGemini(used) || used.endsWith("#vision") ? model.replace("#vision", "") : used };
 }

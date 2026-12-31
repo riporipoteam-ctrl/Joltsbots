@@ -149,9 +149,14 @@ async function currentUser(): Promise<User | null> {
   if (ready) await ready.call(auth).catch(() => undefined);
   return auth.currentUser;
 }
+const profiled = new Set<string>();
 async function requireUser(): Promise<User> {
   const user = await currentUser();
   if (!user) throw unauthorized();
+  if (!profiled.has(user.uid)) {
+    profiled.add(user.uid);
+    await update(dbRef("users", user.uid), { email: user.email ?? "", name: displayName(user) }).catch(() => undefined);
+  }
   if (await isBanned(user.uid).catch(() => false)) {
     throw new RpcFailure(403, "This account has been banned.", "BANNED");
   }
@@ -188,6 +193,9 @@ type StoredMessage = {
   clientNonce?: string;
   replyTo?: string;
   botId?: string;
+  /** Set on bot-to-bot messages: the sending bot and its name. */
+  fromName?: string;
+  crossBot?: boolean;
   callId?: string;
   /** Files the bot made in this reply (websites, code), shown as previewable file cards. */
   files?: { id: string; name: string; mimeType: string; size: number }[];
@@ -449,7 +457,7 @@ const BOT_TOOLS = `You can create new bots (jolts) for the user, but ONLY when t
 Use "S2" only when the user asks for the stronger model. Create at most 3 bots per reply.
 You can talk to the user's other bots (including ones you created). When the user asks you to chat with, ask, or hand something to another bot, put this on its own line and the app sends it and shows that bot's answer:
 [[ask_bot {"name":"<bot name>","message":"<what to say to it>"}]]
-Never show these line formats to the user otherwise.
+Never show these line formats to the user otherwise. Never write a line like "Name to Name:" or pretend another bot replied — only an [[ask_bot ...]] line makes another bot answer.
 You can build websites, apps, games and other code. For a website or web app, put the whole thing in ONE \`\`\`html code block (inline CSS and JS, CDN scripts allowed); the app saves it as a file the user can open and preview. For other projects, give each file its own code block with the file name on the line before it.
 When you build a website, web app or game, you are an award-winning creative developer and motion designer: every build must look like an Awwwards-level site and work on the first try. Follow this bar every time:
 - Art direction: choose a bold, specific style (strong font pairing from Google Fonts, a 5-colour palette in CSS variables, generous spacing, a big headline hero). No template look, no lorem ipsum, no empty placeholder boxes: write real, specific copy for what the user asked. Use real imagery (Unsplash/Picsum URLs) and inline SVG art.
@@ -701,6 +709,9 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
     ...(callId ? { callId } : {}),
   });
   const runId = `run-${userSeq}`;
+  if (typed && (await tryDirectBotMessage(uid, botId, bot, chatId, typed).catch(() => false))) {
+    return { seq: userSeq, runId, taskId: runId };
+  }
   const turns = await turnsFor(uid, history, bot, typed, files);
   if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, no lists, no markdown, no links.` };
   void reply(uid, botId, chatId, bot, turns, runId, undefined, callId);
@@ -721,29 +732,141 @@ function stripCommands(text: string): string {
     .trim();
 }
 
+/** Finds one of the user's bots by name (exact, or the name inside a longer phrase). */
+function botByName(bots: [string, StoredBot][], name: string, notId?: string): [string, StoredBot] | null {
+  const wanted = name.trim().toLowerCase().replace(/^@/, "");
+  if (!wanted) return null;
+  const pick = (pred: (n: string) => boolean) => bots.find(([id, b]) => id !== notId && pred((b.name ?? "").trim().toLowerCase()));
+  return pick((n) => n === wanted) ?? pick((n) => n.length > 1 && (wanted.includes(n) || n.includes(wanted))) ?? null;
+}
+
+/**
+ * Bots talking to bots, for real: the message lands as a visible bubble in the receiving bot's
+ * chat (from the sending bot), that bot answers there with its own persona, model and history,
+ * and the answer comes back for the sender's chat.
+ */
+async function deliverToBot(
+  uid: string,
+  fromBotId: string,
+  fromName: string,
+  target: [string, StoredBot],
+  message: string,
+): Promise<string> {
+  const [targetId, other] = target;
+  const otherChatId = await mainChatId(uid, targetId, other);
+  const now = Date.now();
+  const incomingRef = push(dbRef("messages", uid, otherChatId));
+  const incomingSeq = nextSeq();
+  await set(incomingRef, { role: "assistant", botId: fromBotId, fromName, crossBot: true, text: message, createdAt: now, seq: incomingSeq });
+  await update(dbRef("chats", uid, otherChatId), { updatedAt: now });
+  emit(uid, targetId, otherChatId, "thread.message.created", {
+    messageId: incomingRef.key,
+    role: "bot",
+    seq: incomingSeq,
+    blocks: [{ kind: "text", text: message }],
+    botId: fromBotId,
+  });
+  const history = await readMessages(uid, otherChatId);
+  const past = history.filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo).slice(-30);
+  const turns: ChatTurn[] = [
+    {
+      role: "system",
+      content: `${systemPrompt(other)}\n\nYou are talking with another bot, ${fromName}, inside jolts — the user set this chat up or is watching it. Messages from ${fromName} show up as [${fromName}]: ... Stay fully in character as ${other.name || "yourself"}, answer ${fromName} directly and naturally like a real conversation, and never write lines for ${fromName}. Do not use create_bot or ask_bot here.`,
+    },
+    ...past.map(([, m]): ChatTurn => {
+      if (m.role === "assistant") {
+        if (m.botId && m.botId !== targetId) return { role: "user", content: `[${m.fromName ?? fromName}] ${m.text ?? ""}` };
+        return { role: "assistant", content: m.text ?? "" };
+      }
+      return { role: "user", content: m.text ?? "" };
+    }),
+  ];
+  await reply(uid, targetId, otherChatId, other, turns, `ask-${incomingSeq}`, undefined, undefined, true);
+  const after = await readMessages(uid, otherChatId);
+  let answer = "";
+  for (let i = after.length - 1; i >= 0; i--) {
+    const [, m] = after[i]!;
+    if (m.botId === targetId && (m.role === "assistant" || m.role === "error")) {
+      answer = m.text ?? "";
+      break;
+    }
+  }
+  return answer;
+}
+
 /** Bots talking to bots: each ask_bot line sends the message to that bot and returns its answer. */
-async function runAskCommands(uid: string, fromName: string, text: string): Promise<string[]> {
+async function runAskCommands(uid: string, fromBotId: string, fromName: string, text: string): Promise<string[]> {
   const out: string[] = [];
   const bots = Object.entries(await readBots(uid));
   for (const match of text.matchAll(ASK)) {
     if (out.length >= 2) break;
     try {
       const args = JSON.parse(match[1]!) as { name?: unknown; message?: unknown };
-      const name = typeof args.name === "string" ? args.name.trim().toLowerCase() : "";
+      const name = typeof args.name === "string" ? args.name : "";
       const message = typeof args.message === "string" ? args.message.slice(0, 4000) : "";
-      const hit = bots.find(([, b]) => (b.name ?? "").trim().toLowerCase() === name);
+      const hit = botByName(bots, name, fromBotId);
       if (!hit || !message) continue;
-      const [, other] = hit;
-      const answer = await groqReply(modelIdOf(other), [
-        { role: "system", content: `${systemPrompt(other)}\n\nAnother bot, ${fromName}, is messaging you on the user's behalf. Answer it directly and briefly.` },
-        { role: "user", content: message },
-      ]);
-      out.push(`**${other.name} → ${fromName}:** ${stripCommands(answer.text)}`);
+      const answer = await deliverToBot(uid, fromBotId, fromName, hit, message);
+      out.push(`📨 **To ${hit[1].name}:** ${message}\n\n**${hit[1].name}:** ${answer || "(no answer yet)"}`);
     } catch {
       // That bot could not answer right now; the reply goes on without it.
     }
   }
   return out;
+}
+
+/**
+ * Direct routing in code (not left to the model): "send a message to Jarvis ..." / "tell Jarvis ..."
+ * is delivered to that bot for real; without a message it asks what to say and remembers the
+ * target for the next message in this chat.
+ */
+const pendingAsk = new Map<string, string>();
+const DIRECT_TO =
+  /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:send(?:\s+a)?\s+(?:message|msg|text|note)?\s*(?:to)?|tell|message|ask|ping|write to|say to|talk to)\s+(?:the\s+)?@?([A-Za-z0-9 _.-]{1,40}?)(?:\s*(?:[:,-]|saying|to say|to tell|to ask|that|and say|and tell|and ask|if)\s*([\s\S]+))?\s*$/i;
+
+async function noteInChat(uid: string, botId: string, chatId: string, text: string) {
+  const created = push(dbRef("messages", uid, chatId));
+  const seq = nextSeq();
+  const saved: StoredMessage = { role: "assistant", botId, text, createdAt: Date.now(), seq };
+  await set(created, saved);
+  await update(dbRef("chats", uid, chatId), { updatedAt: Date.now() });
+  await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": text.slice(0, 200) });
+  emit(uid, botId, chatId, "thread.message.created", { messageId: created.key, role: "bot", seq, blocks: [{ kind: "text", text }], botId });
+  emitRoster();
+}
+
+async function sendBetweenBots(uid: string, botId: string, bot: StoredBot, hit: [string, StoredBot], chatId: string, message: string) {
+  const fromName = bot.name || "jolts";
+  const answer = await deliverToBot(uid, botId, fromName, hit, message).catch(() => "");
+  await noteInChat(uid, botId, chatId, `📨 **To ${hit[1].name}:** ${message}\n\n**${hit[1].name}:** ${answer || "…"}`);
+}
+
+async function tryDirectBotMessage(uid: string, botId: string, bot: StoredBot, chatId: string, typed: string): Promise<boolean> {
+  if (!typed) return false;
+  const bots = Object.entries(await readBots(uid));
+  const pendingId = pendingAsk.get(chatId);
+  if (pendingId) {
+    pendingAsk.delete(chatId);
+    const hit = bots.find(([id]) => id === pendingId);
+    if (hit) {
+      await sendBetweenBots(uid, botId, bot, hit, chatId, typed);
+      return true;
+    }
+  }
+  const m = DIRECT_TO.exec(typed);
+  if (!m) return false;
+  const namePart = (m[1] ?? "").trim();
+  if (/^(me|us|him|her|them|it|this|that|you|yourself|my|the user|everyone)$/i.test(namePart)) return false;
+  const hit = botByName(bots, namePart, botId);
+  if (!hit) return false;
+  const content = (m[2] ?? "").trim();
+  if (!content) {
+    pendingAsk.set(chatId, hit[0]);
+    await noteInChat(uid, botId, chatId, `What would you like me to say to **${hit[1].name}**?`);
+    return true;
+  }
+  await sendBetweenBots(uid, botId, bot, hit, chatId, content);
+  return true;
 }
 
 /** Websites and code the bot wrote become files the user can open and preview in the app. */
@@ -899,7 +1022,7 @@ function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
   return [{ type: "text", text: body || "What's in this picture?" }, ...parts];
 }
 
-async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string, callId?: string) {
+async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string, callId?: string, crossBot = false) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
   emit(uid, botId, chatId, "run.started", { trigger: "user", runCreatedAt: startedAt, userId: uid }, runId);
@@ -955,9 +1078,9 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     }
     const lastUser = [...turns].reverse().find((t) => t.role === "user");
     const asked = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
-    const made = await runBotCommands(uid, result.text, asked);
-    const answers = await runAskCommands(uid, bot.name || "jolts", result.text);
-    const madeFiles = await saveCodeFiles(uid, botId, result.text);
+    const made = crossBot ? [] : await runBotCommands(uid, result.text, asked);
+    const answers = crossBot ? [] : await runAskCommands(uid, botId, bot.name || "jolts", result.text);
+    const madeFiles = crossBot ? [] : await saveCodeFiles(uid, botId, result.text);
     let text = stripCommands(result.text);
     if (madeFiles.length) text = withoutSavedCode(text);
     if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Open it from your bots list, or ask me to message it.`).join("\n")}`;

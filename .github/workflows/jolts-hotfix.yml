@@ -1,0 +1,44 @@
+name: jolts hotfix
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: Node script run from the repo root
+        required: true
+      message:
+        description: Commit message
+        required: true
+      push:
+        description: Commit and push to jolts-firebase (yes/no)
+        required: false
+        default: "yes"
+permissions:
+  contents: write
+jobs:
+  hotfix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: jolts-firebase
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply
+        env:
+          PATCH_SCRIPT: ${{ inputs.script }}
+          COMMIT_MESSAGE: ${{ inputs.message }}
+          DO_PUSH: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          node -e "$PATCH_SCRIPT"
+          git status --short
+          git diff --stat
+          if [ "$DO_PUSH" = "yes" ]; then
+            git config user.name "jolts-hotfix"
+            git config user.email "ripo.ripoteam@gmail.com"
+            git add -A
+            git commit -m "$COMMIT_MESSAGE"
+            git push origin HEAD:jolts-firebase
+          fi

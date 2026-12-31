@@ -3,11 +3,12 @@
 import { fetch as expoFetch } from "expo/fetch";
 
 const FISH_URL = "https://api.fish.audio/v1/tts";
-/** "Sarah", a public Fish Audio voice. */
-export const FISH_DEFAULT_VOICE = "933563129e564b19a115bedd57b7406a";
+/** "Jarvis", the top public Jarvis voice on Fish Audio (the most used one, 38k+ tasks). */
+export const FISH_DEFAULT_VOICE = "14129c3e320149449d6bada6862f7338";
 
 /** Public Fish Audio voices that work on the free S2.1 Pro model; shown in Voice settings. */
 export const FISH_VOICES: { id: string; label: string }[] = [
+  { id: "14129c3e320149449d6bada6862f7338", label: "Jarvis" },
   { id: "933563129e564b19a115bedd57b7406a", label: "Sarah" },
   { id: "b347db033a6549378b48d00acb0d06cd", label: "Selene" },
   { id: "9a9cf47702da476aa4629e2506d4a857", label: "Hannah" },
@@ -15,7 +16,6 @@ export const FISH_VOICES: { id: string; label: string }[] = [
   { id: "536d3a5e000945adb7038665781a4aca", label: "Ethan" },
   { id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" },
   { id: "c5f56a6cc2ec4fa8920cb4c5889a3fb7", label: "Slax" },
-  { id: "14129c3e320149449d6bada6862f7338", label: "Jarvis" },
 ];
 
 /** A voice picked in settings, or the default when none was. */

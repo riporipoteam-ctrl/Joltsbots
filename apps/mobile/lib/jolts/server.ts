@@ -849,7 +849,7 @@ async function tryDirectBotMessage(uid: string, botId: string, bot: StoredBot, c
     pendingAsk.delete(chatId);
     const hit = bots.find(([id]) => id === pendingId);
     if (hit) {
-      await sendBetweenBots(uid, botId, bot, hit, chatId, typed);
+      void sendBetweenBots(uid, botId, bot, hit, chatId, typed).catch(() => undefined);
       return true;
     }
   }
@@ -865,7 +865,7 @@ async function tryDirectBotMessage(uid: string, botId: string, bot: StoredBot, c
     await noteInChat(uid, botId, chatId, `What would you like me to say to **${hit[1].name}**?`);
     return true;
   }
-  await sendBetweenBots(uid, botId, bot, hit, chatId, content);
+  void sendBetweenBots(uid, botId, bot, hit, chatId, content).catch(() => undefined);
   return true;
 }
 

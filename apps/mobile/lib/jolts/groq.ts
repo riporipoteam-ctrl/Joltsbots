@@ -260,8 +260,9 @@ export async function groqReply(
     sources = [...sources, ...r.sources].slice(0, 8);
     // A vision reply keeps going on the vision chain; any other keeps the model that answered.
     used = model.endsWith("#vision") ? model : r.model;
-    // "length" means the output cap was hit; a missing finish_reason means the stream was cut.
-    if (r.finish !== "length" && r.finish !== undefined) break;
+    // Continue when the output cap was hit, or the stream ended inside an unfinished code block.
+    const openFence = (total.match(/```/g)?.length ?? 0) % 2 === 1;
+    if (r.finish !== "length" && !(r.finish === undefined && openFence)) break;
     if (part >= 12 || total.length > 60000) break;
     turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
   }
@@ -315,9 +316,12 @@ async function replyOnce(
       }
       if (res.status === 429 || res.status >= 500) {
         lastError = String(res.status);
-        if (attempt >= 2) break;
-        // Free-tier limits reset per minute: wait out short windows instead of giving up.
-        await sleep(retryAfterMs(res, attempt, bodyMessage));
+        // A daily cap (TPD), quota/billing error or server error will not clear in seconds: jump to the next model right away.
+        const daily = /per day|tokens per day|TPD|daily|quota|billing/i.test(bodyMessage);
+        const wait = retryAfterMs(res, attempt, bodyMessage);
+        if (attempt >= 2 || daily || res.status >= 500 || wait > 12000) break;
+        // A per-minute window: wait it out instead of giving up.
+        await sleep(wait);
         continue;
       }
       if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(bodyMessage))) {

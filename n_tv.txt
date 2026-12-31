@@ -1,0 +1,415 @@
+     1	import { ph } from "@lingui/core/macro";
+     2	import { useLingui } from "@lingui/react/macro";
+     3	import type { VoiceStatus } from "@rakazo/contracts";
+     4	import {
+     5	  memberName,
+     6	  nextAutoSpeakAction,
+     7	  resolvePersonaColorDef,
+     8	  speechFromBlocks,
+     9	} from "@rakazo/core";
+    10	import { cloudDefaultLabel } from "@rakazo/i18n/voice";
+    11	import { bestEffort } from "@rakazo/logging/best-effort";
+    12	import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+    13	import type { RefObject } from "react";
+    14	import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+    15	import { Alert, AppState } from "react-native";
+    16	import type { ApiRequestContext } from "../api/api";
+    17	import { captureApiRequestContext, rpc, selectedSpaceId } from "../api/api";
+    18	import type { MobileBot, MobileMessage, MobileSnapshot } from "../api/mobile-types";
+    19	import { currentSessionGeneration } from "../api/session";
+    20	import { errorText } from "../api/user-error";
+    21	import { findSwitchTarget, ringOnArrival, takeRingOnArrival } from "../calls/bot-switch";
+    22	import {
+    23	  autoLanguageNeedsTranscription,
+    24	  setupWithCallAutoLanguage,
+    25	} from "../calls/call-language-preference";
+    26	import {
+    27	  getSnapshot as getCallSnapshot,
+    28	  setCallProviderTranscribe,
+    29	  startCall,
+    30	} from "../calls/call-session";
+    31	import { loadCallGreetingEnabled } from "../calls/call-sounds";
+    32	import {
+    33	  loadCallCallerName,
+    34	  probeProviderTranscribe,
+    35	  resolveVoiceCallPlan,
+    36	} from "../calls/voice-call-entry";
+    37	import { onShortcutVoiceChat, takeShortcutVoiceChat } from "../calls/voice-chat-intent";
+    38	import {
+    39	  loadDeviceVoiceEnabled,
+    40	  needsDeviceVoiceConfirmation,
+    41	  saveDeviceVoiceEnabled,
+    42	} from "../voice/device-voice";
+    43	import { available as dictationAvailable } from "../voice/dictation";
+    44	import { speakQueue, speakText } from "../voice/voice";
+    45	import { speakerColorFor } from "./thread-message-text";
+    46	
+    47	function speakableMessageText(message: MobileMessage): string {
+    48	  return speechFromBlocks(message.blocks);
+    49	}
+    50	
+    51	/**
+    52	 * Reads a bot's finished reply aloud when the bot has auto-speak on and its chat is in front.
+    53	 * Returns a ref to the latest check, for focus effects that must not re-run on every message.
+    54	 */
+    55	export function useAutoSpeakReply({
+    56	  botId,
+    57	  inGroup,
+    58	  currentBot,
+    59	  snap,
+    60	  showingSaved,
+    61	}: {
+    62	  botId?: string;
+    63	  inGroup: boolean;
+    64	  currentBot?: MobileBot;
+    65	  snap: MobileSnapshot | null;
+    66	  showingSaved: boolean;
+    67	}) {
+    68	  const navigation = useNavigation();
+    69	  const autoSpoken = useRef<string | null>(null);
+    70	  const autoSpokenBotId = useRef<string | null>(null);
+    71	
+    72	  const speakFinishedReply = useCallback(() => {
+    73	    if (!botId || inGroup || !currentBot) return;
+    74	    const decision = nextAutoSpeakAction({
+    75	      botId: currentBot.id,
+    76	      autoSpeak: currentBot.autoSpeak,
+    77	      // An active call owns the speaker; the gate only seeds while it lasts.
+    78	      callActive: getCallSnapshot() !== null,
+    79	      focused: AppState.currentState === "active" && navigation.isFocused(),
+    80	      snapshotReady: snap?.botId === currentBot.id && !showingSaved,
+    81	      lastSpokenBotId: autoSpokenBotId.current,
+    82	      lastSpokenMessageId: autoSpoken.current,
+    83	      runStatus: snap?.run?.status,
+    84	      activeRuns: snap?.activeRuns,
+    85	      messages: snap?.messages ?? [],
+    86	    });
+    87	    if (decision.action === "seed") {
+    88	      autoSpokenBotId.current = currentBot.id;
+    89	      autoSpoken.current = decision.messageId;
+    90	      return;
+    91	    }
+    92	    if (decision.action !== "speak") return;
+    93	    autoSpokenBotId.current = currentBot.id;
+    94	    autoSpoken.current = decision.messageId;
+    95	    void speakText(decision.text, {
+    96	      botId: currentBot.id,
+    97	      speaker: {
+    98	        name: currentBot.name,
+    99	        color: resolvePersonaColorDef(currentBot.id, currentBot.color).hex,
+   100	      },
+   101	    }).catch(() => undefined);
+   102	  }, [
+   103	    botId,
+   104	    inGroup,
+   105	    currentBot,
+   106	    navigation,
+   107	    showingSaved,
+   108	    snap?.botId,
+   109	    snap?.messages,
+   110	    snap?.run?.status,
+   111	    snap?.activeRuns,
+   112	  ]);
+   113	
+   114	  const speakFinishedReplyRef = useRef(speakFinishedReply);
+   115	  useLayoutEffect(() => {
+   116	    speakFinishedReplyRef.current = speakFinishedReply;
+   117	  }, [speakFinishedReply]);
+   118	
+   119	  useEffect(() => {
+   120	    speakFinishedReply();
+   121	    const appState = AppState.addEventListener("change", speakFinishedReply);
+   122	    return () => appState.remove();
+   123	  }, [speakFinishedReply]);
+   124	
+   125	  return speakFinishedReplyRef;
+   126	}
+   127	
+   128	/** Reads the chat aloud from one message on, each bot reply in its speaker's voice. */
+   129	export function useSpeakMessages({
+   130	  visibleMessages,
+   131	  botId,
+   132	  members,
+   133	  displayName,
+   134	  mentionBots,
+   135	}: {
+   136	  visibleMessages: MobileMessage[];
+   137	  botId?: string;
+   138	  members: MobileSnapshot["members"] | undefined;
+   139	  displayName?: string;
+   140	  mentionBots: MobileBot[];
+   141	}) {
+   142	  const { t } = useLingui();
+   143	  const router = useRouter();
+   144	  return useCallback(
+   145	    (message: MobileMessage) => {
+   146	      // An active call owns the speaker; a manual read must not cut into it.
+   147	      if (getCallSnapshot()) return;
+   148	      const startIndex = visibleMessages.findIndex((candidate) => candidate.id === message.id);
+   149	      const fromHere = startIndex === -1 ? [message] : visibleMessages.slice(startIndex);
+   150	      const items = fromHere.flatMap((candidate) => {
+   151	        if (candidate.role !== "bot") return [];
+   152	        const text = speakableMessageText(candidate);
+   153	        if (!text) return [];
+   154	        const speakerBotId = candidate.botId ?? botId ?? members?.[0]?.botId ?? "";
+   155	        return [
+   156	          {
+   157	            text,
+   158	            botId: speakerBotId,
+   159	            messageId: candidate.id,
+   160	            speaker: {
+   161	              name: memberName(members, speakerBotId) ?? displayName,
+   162	              color: speakerColorFor(mentionBots, members, speakerBotId),
+   163	            },
+   164	          },
+   165	        ];
+   166	      });
+   167	      if (items.length === 0) return;
+   168	      void speakQueue(items)
+   169	        .then((spoken) => {
+   170	          if (!spoken)
+   171	            Alert.alert(t`Could not speak`, t`Add a voice provider in Voice settings.`, [
+   172	              { text: t`Cancel`, style: "cancel" },
+   173	              { text: t`Open Voice`, onPress: () => router.push("/voice") },
+   174	            ]);
+   175	        })
+   176	        .catch((err: unknown) => Alert.alert(t`Could not speak`, errorText(err, t`Try again.`)));
+   177	    },
+   178	    [botId, displayName, mentionBots, members, visibleMessages],
+   179	  );
+   180	}
+   181	
+   182	/** Starts a voice call with the chat's bot, and answers when another bot's call put the caller through. */
+   183	export function useThreadVoiceCall({
+   184	  botId,
+   185	  readOnly,
+   186	  displayName,
+   187	  mentionBots,
+   188	  mentionBotsRef,
+   189	  shownThreadIdRef,
+   190	  activeBotId,
+   191	}: {
+   192	  botId?: string;
+   193	  readOnly: boolean;
+   194	  displayName?: string;
+   195	  mentionBots: MobileBot[];
+   196	  /** The newest bot list, read by a call that outlives renders. */
+   197	  mentionBotsRef: RefObject<MobileBot[]>;
+   198	  /** The open bot's chat on screen, which the loaded chat knows before the bot list does. */
+   199	  shownThreadIdRef: RefObject<string | undefined>;
+   200	  /** The bot whose chat is open now. */
+   201	  activeBotId: RefObject<string | undefined>;
+   202	}) {
+   203	  const { t } = useLingui();
+   204	  const router = useRouter();
+   205	  const navigation = useNavigation();
+   206	  const voiceCallStarting = useRef(false);
+   207	  const focusGeneration = useRef(0);
+   208	
+   209	  /** A bot the caller was put through to answers ("Max here. Hi Riley."); a fresh call opens with hello. */
+   210	  function callGreeting(botName: string, callerName: string | undefined, switchedHere: boolean) {
+   211	    if (switchedHere) {
+   212	      return callerName
+   213	        ? t`${ph({ bot: botName })} here. Hi ${ph({ name: callerName })}.`
+   214	        : t`${ph({ bot: botName })} here.`;
+   215	    }
+   216	    return callerName
+   217	      ? t`Hello ${ph({ name: callerName })}, ${ph({ bot: botName })} here.`
+   218	      : t`Hello, ${ph({ bot: botName })} here.`;
+   219	  }
+   220	
+   221	  /**
+   222	   * `switchedHere`: the caller asked another bot to put them through, so this bot answers.
+   223	   * `setupSession`: the session the call belongs to. The checks below wait on the server; a
+   224	   * sign-in to another account meanwhile must not start this account's call with the new session.
+   225	   */
+   226	  async function startVoiceCall(switchedHere = false, setupSession = currentSessionGeneration()) {
+   227	    if (readOnly || !navigation.isFocused() || getCallSnapshot()) return;
+   228	    const generation = focusGeneration.current;
+   229	    const targetBotId = botId;
+   230	    if (!targetBotId || voiceCallStarting.current) return;
+   231	    voiceCallStarting.current = true;
+   232	    // The chooser and planner must agree even if a failed request would succeed on retry.
+   233	    let statusRead: Promise<VoiceStatus> | undefined;
+   234	    const loadVoiceStatus = () => (statusRead ??= rpc("voice/status"));
+   235	    const spaceId = selectedSpaceId();
+   236	    // A late answer must not act on another chat or a newer sign-in.
+   237	    const stillHere = () =>
+   238	      generation === focusGeneration.current &&
+   239	      navigation.isFocused() &&
+   240	      activeBotId.current === targetBotId &&
+   241	      setupSession === currentSessionGeneration() &&
+   242	      selectedSpaceId() === spaceId &&
+   243	      !getCallSnapshot();
+   244	    try {
+   245	      const confirmation = await bestEffort("read voice choice", needsDeviceVoiceConfirmation());
+   246	      // An unreadable preference cannot authorize hosted reply playback, even if storage recovers mid-call.
+   247	      let forceDevice = confirmation === undefined;
+   248	      if (confirmation) {
+   249	        const status = await bestEffort("check for included live voice", loadVoiceStatus());
+   250	        if (!stillHere()) return;
+   251	        if (status?.included === "active" && status.realtime) {
+   252	          const choice = await new Promise<boolean | null>((resolve) => {
+   253	            Alert.alert(
+   254	              t`Choose a voice for calls`,
+   255	              t`Cloud default offers better voice quality. This device speaks replies locally, but call audio may still be sent for transcription.`,
+   256	              [
+   257	                { text: cloudDefaultLabel(), onPress: () => resolve(false) },
+   258	                { text: t`This device`, onPress: () => resolve(true) },
+   259	                { text: t`Cancel`, style: "cancel", onPress: () => resolve(null) },
+   260	              ],
+   261	            );
+   262	          });
+   263	          if (choice === null || !stillHere()) return;
+   264	          if (!choice) {
+   265	            // Another client may have changed the account default while the alert was open.
+   266	            statusRead = rpc("voice/status");
+   267	            const current = await statusRead;
+   268	            if (!stillHere()) return;
+   269	            if (current.included !== "active" || !current.realtime) {
+   270	              Alert.alert(t`Could not start the call`, t`Voice settings changed. Try again.`);
+   271	              return;
+   272	            }
+   273	          }
+   274	          await saveDeviceVoiceEnabled(choice);
+   275	          forceDevice = choice;
+   276	        }
+   277	      }
+   278	      // Only the regular voice greeting needs the profile. A live call can connect without it.
+   279	      const profile = loadCallCallerName(() => rpc("me"));
+   280	      const {
+   281	        autoLanguage,
+   282	        autoLanguageChoices,
+   283	        result: { plan, greet, callerName },
+   284	      } = await setupWithCallAutoLanguage(async (autoLanguage) => {
+   285	        const [plan, greet] = await Promise.all([
+   286	          resolveVoiceCallPlan({
+   287	            autoLanguage,
+   288	            loadDeviceVoiceEnabled: forceDevice ? async () => true : loadDeviceVoiceEnabled,
+   289	            dictationAvailable,
+   290	            loadVoiceStatus,
+   291	          }),
+   292	          loadCallGreetingEnabled().catch(() => true),
+   293	        ]);
+   294	        const live = plan.kind === "provider" && plan.realtime;
+   295	        return { plan, greet, callerName: live || !greet ? undefined : await profile };
+   296	      });
+   297	      if (!stillHere()) return;
+   298	      if (plan.kind === "settings" || plan.kind === "dictation") {
+   299	        // The call read the selected Space's own voice when it has one, so open that copy.
+   300	        const overrides = spaceId
+   301	          ? await bestEffort(
+   302	              "voice call: read Space overrides",
+   303	              captureApiRequestContext(spaceId).then((requestContext) =>
+   304	                rpc("spaceSettings/overrides", undefined, { requestContext }),
+   305	              ),
+   306	            )
+   307	          : undefined;
+   308	        if (!stillHere()) return;
+   309	        const voiceRoute = overrides?.includes("voice")
+   310	          ? ({ pathname: "/voice", params: { spaceId } } as const)
+   311	          : "/voice";
+   312	        const openVoice = (route: typeof voiceRoute) => () => {
+   313	          if (stillHere()) router.push(route);
+   314	        };
+   315	        const separateLanguageSetting =
+   316	          plan.kind === "dictation" && autoLanguage && voiceRoute !== "/voice";
+   317	        Alert.alert(
+   318	          plan.kind === "settings" ? t`Connect a voice provider` : t`Calls need transcription`,
+   319	          plan.kind === "settings"
+   320	            ? t`Voice calls work best with a connected voice provider in Voice settings.`
+   321	            : autoLanguage
+   322	              ? autoLanguageNeedsTranscription()
+   323	              : t`Allow speech recognition in Settings, or connect a voice provider that transcribes.`,
+   324	          [
+   325	            { text: t`Not now`, style: "cancel" },
+   326	            ...(separateLanguageSetting
+   327	              ? [{ text: t`This device`, onPress: openVoice("/voice") }]
+   328	              : []),
+   329	            { text: t`Open Voice`, onPress: openVoice(voiceRoute) },
+   330	          ],
+   331	        );
+   332	        return;
+   333	      }
+   334	      const botName = displayName ?? t`Bot`;
+   335	      // The call keeps the Space it starts in: an organization or Space switch mid-call must
+   336	      // not move its turns, speech or hang-up to another Space.
+   337	      const requestContext: ApiRequestContext = await captureApiRequestContext(spaceId);
+   338	      if (!stillHere()) return;
+   339	      const startedCallId = startCall({
+   340	        botId: targetBotId,
+   341	        botName,
+   342	        botColor: mentionBots.find((bot) => bot.id === targetBotId)?.color,
+   343	        botAvatarSet: mentionBots.find((bot) => bot.id === targetBotId)?.avatarSet,
+   344	        deviceOnly: plan.kind === "device",
+   345	        transcribe: plan.transcribe,
+   346	        realtime: plan.kind === "provider" && plan.realtime === true,
+   347	        realtimeOnly: plan.kind === "provider" && plan.realtimeOnly === true,
+   348	        autoLanguage,
+   349	        autoLanguageChoices,
+   350	        greeting: greet ? callGreeting(botName, callerName, switchedHere) : undefined,
+   351	        session: setupSession,
+   352	        requestContext,
+   353	        threadId:
+   354	          shownThreadIdRef.current ??
+   355	          mentionBotsRef.current.find((bot) => bot.id === targetBotId)?.threadId,
+   356	        switchBot: (text) => {
+   357	          const target = findSwitchTarget(text, mentionBotsRef.current);
+   358	          if (!target || target.id === targetBotId) return undefined;
+   359	          return { name: target.name, ring: () => openBotChat(target, true) };
+   360	        },
+   361	      });
+   362	      if (!startedCallId) return;
+   363	      if (plan.kind === "device" && !plan.transcribe) {
+   364	        // Once playback is fixed to the device, a recovered status can enable transcription only.
+   365	        void probeProviderTranscribe(() => rpc("voice/status"))
+   366	          .then((enabled) => {
+   367	            if (enabled) setCallProviderTranscribe(true, startedCallId);
+   368	          })
+   369	          .catch(() => undefined);
+   370	      }
+   371	    } catch (err) {
+   372	      // A failed check is not missing setup: show why instead of opening Voice settings.
+   373	      if (stillHere()) {
+   374	        Alert.alert(t`Could not start the call`, errorText(err, t`Try again.`));
+   375	      }
+   376	    } finally {
+   377	      if (generation === focusGeneration.current) voiceCallStarting.current = false;
+   378	    }
+   379	  }
+   380	
+   381	  /** Opens another bot's chat in place of this one, ringing it when the switch came from a call. */
+   382	  function openBotChat(target: MobileBot, ring: boolean): void {
+   383	    if (ring) ringOnArrival(target.id, currentSessionGeneration());
+   384	    router.replace({ pathname: "/thread", params: { botId: target.id, name: target.name } });
+   385	  }
+   386	
+   387	  // The shortcut can arrive long after this chat opened, e.g. once an archived chat is restored.
+   388	  const startVoiceCallRef = useRef(startVoiceCall);
+   389	  useLayoutEffect(() => {
+   390	    startVoiceCallRef.current = startVoiceCall;
+   391	  });
+   392	
+   393	  // A read-only chat leaves the request waiting until it is restored.
+   394	  useFocusEffect(
+   395	    useCallback(() => {
+   396	      if (!botId || readOnly) return;
+   397	      const unsubscribe = onShortcutVoiceChat(() => {
+   398	        if (takeShortcutVoiceChat(botId)) void startVoiceCallRef.current();
+   399	      });
+   400	      const session = currentSessionGeneration();
+   401	      if (takeRingOnArrival(botId, session)) {
+   402	        void startVoiceCallRef.current(true, session);
+   403	      } else if (takeShortcutVoiceChat(botId)) {
+   404	        void startVoiceCallRef.current(false, session);
+   405	      }
+   406	      return () => {
+   407	        focusGeneration.current++;
+   408	        voiceCallStarting.current = false;
+   409	        unsubscribe();
+   410	      };
+   411	    }, [botId, readOnly]),
+   412	  );
+   413	
+   414	  return { startVoiceCall, openBotChat };
+   415	}

@@ -1,0 +1,209 @@
+   750	  const sentences = replySpeech.take(thread.messages, runId);
+   751	  if (!sentences) return;
+   752	  const continues = streamRunId === runId;
+   753	  streamRunId = runId;
+   754	  speakAndListen(sentences, { queue: true, continues });
+   755	}
+   756	
+   757	/** Finish tracking the stream before the bot says its farewell. */
+   758	function sealStream(): void {
+   759	  if (streamRunId) replySpeech.seal(thread?.messages ?? [], streamRunId);
+   760	  streamRunId = null;
+   761	}
+   762	
+   763	/** A reply is being said as it is written, and its run is still writing it. */
+   764	function replyStillWritten(): boolean {
+   765	  return streamRunId !== null && isRunWorking(callRunStatus(thread, streamRunId));
+   766	}
+   767	
+   768	function botOwnsTurn(): boolean {
+   769	  return state?.phase === "speaking" || guardTimer !== null || replyStillWritten();
+   770	}
+   771	
+   772	/** Keeps the thread current, and the microphone shut while the bot waits on a typed code. */
+   773	function onThread(next: MobileSnapshot, nextReply?: MobileMessage): void {
+   774	  thread = next;
+   775	  if (!state) return;
+   776	  if (liveMode) {
+   777	    const waitingSecret = pendingCallSecretAsk(next);
+   778	    liveClient?.setMuted(Boolean(state.muted || waitingSecret));
+   779	    const secretPrompt = t`Hang up, then enter the code on screen.`;
+   780	    if (waitingSecret) set({ phase: "listening", caption: secretPrompt });
+   781	    else if (state.caption === secretPrompt) set({ caption: "" });
+   782	    return;
+   783	  }
+   784	  if (pendingCallSecretAsk(next)) {
+   785	    pendingTranscript = "";
+   786	    // Also when the mic never opened (the thread loaded late): the caller still needs to know.
+   787	    if (mic.kind === "held_for_code") set({ caption: t`Hang up, then enter the code on screen.` });
+   788	    if (mic.kind !== "open") return;
+   789	    closeMic();
+   790	    mic = { kind: "held_for_code" };
+   791	    set({ heard: "", caption: t`Hang up, then enter the code on screen.` });
+   792	    return;
+   793	  }
+   794	  // The first snapshot arrived, or the code was entered on screen: listen again unless the
+   795	  // bot is about to speak.
+   796	  if (mic.kind === "held_for_code") {
+   797	    mic = CLOSED;
+   798	    if (state.phase === "listening") void listen();
+   799	  }
+   800	  if (!nextReply) speakFailedTurn();
+   801	  speakAsWritten(nextReply);
+   802	}
+   803	
+   804	function speakFailedTurn() {
+   805	  const run = failedCallTurn(thread, callId, callRunId, followUpRunId);
+   806	  if (!run) return;
+   807	  if (state?.phase !== "thinking" || liveMode || ending.current.kind !== "live") return;
+   808	  streamRunId = null;
+   809	  speakAndListen(callFailureSpeech(run.error));
+   810	}
+   811	
+   812	/** The bot on the line says it is handing over, then this call hangs up and the other bot rings. */
+   813	async function switchCall(target: CallSwitch, heard: string): Promise<void> {
+   814	  if (!state || ending.current.kind === "switching") return;
+   815	  ending.switching();
+   816	  clearEchoGuard();
+   817	  const { botId } = state;
+   818	  const switchingCallId = callId;
+   819	  const notice = t`OK, switching to ${ph({ name: target.name })}.`;
+   820	  closeMic();
+   821	  set({
+   822	    phase: "speaking",
+   823	    heard: "",
+   824	    exchanges: [...state.exchanges, { role: "user", text: heard }, { role: "bot", text: notice }],
+   825	  });
+   826	  // The caller can hang up during either await: then nothing more is said and nobody rings.
+   827	  const stillOn = () => state !== null && callId === switchingCallId;
+   828	  await deps.cue("end").catch(() => undefined);
+   829	  if (!stillOn()) return;
+   830	  try {
+   831	    await deps.speak(botId, notice);
+   832	  } catch (error) {
+   833	    if (!stillOn()) return;
+   834	    // A refused voice disclosure stays refused: mute here rather than ring a bot that would ask again.
+   835	    if (error instanceof AiConsentBlocked) {
+   836	      ending.reset();
+   837	      blockForConsent(error);
+   838	      return;
+   839	    }
+   840	  }
+   841	  if (!stillOn()) return;
+   842	  endCall();
+   843	  target.ring();
+   844	}
+   845	
+   846	/**
+   847	 * Says `text`, then hands the turn back to the caller. With `queue` it follows what is still
+   848	 * playing, and `continues` adds it to the line the bot is still saying; the turn passes only
+   849	 * once the newest speech has played and the run is no longer writing the reply.
+   850	 */
+   851	function speakAndListen(text: string, { queue = false, continues = false } = {}): void {
+   852	  if (!state) return;
+   853	  clearEchoGuard();
+   854	  const { botId } = state;
+   855	  const speakingCallId = callId;
+   856	  // Sentences of a reply said as it is written, as opposed to its rest or a goodbye.
+   857	  const writtenRunId = queue ? streamRunId : null;
+   858	  // Bump before anything else: this attempt supersedes all older ones, even if it then
+   859	  // declines to speak, so only the newest speech below may run its handlers.
+   860	  const speechId = ++speechSeq;
+   861	  // A superseded speech can settle late, for example when replaced by a farewell.
+   862	  const superseded = () =>
+   863	    state?.botId !== botId || callId !== speakingCallId || speechSeq !== speechId;
+   864	  let blockedByConsent = false;
+   865	  set({ exchanges: withBotSpeech(state.exchanges, text, continues) });
+   866	  // A prior disclosure refuse stays muted until unmute; do not re-open speech consent.
+   867	  if (mic.kind === "consent_blocked") {
+   868	    set({ phase: "listening", heard: "" });
+   869	    return;
+   870	  }
+   871	  spokenMemory.remember(text);
+   872	  // Only a finished clip can outlive the start of playback.
+   873	  if (!autoLanguage || !(mic.kind === "open" && mic.transcribing)) closeMic();
+   874	  set({ phase: "speaking", heard: "" });
+   875	  void deps
+   876	    .speak(botId, text, queue)
+   877	    .catch((error: unknown) => {
+   878	      // A failed clip may have gone unheard: the finished reply is said whole instead. Later
+   879	      // sentences of the same speech fail with it, so this holds even when one superseded it.
+   880	      if (writtenRunId) replySpeech.forget(writtenRunId);
+   881	      if (superseded()) return;
+   882	      if (error instanceof AiConsentBlocked) {
+   883	        blockedByConsent = true;
+   884	        // Hang-up already committed server-side or via a sent goodbye.
+   885	        const sent = ending.current;
+   886	        if (sent.kind === "bot_ended" || (sent.kind === "after_reply" && sent.farewellSent)) {
+   887	          endCall();
+   888	          return;
+   889	        }
+   890	        blockForConsent(error);
+   891	        return;
+   892	      }
+   893	      set({ caption: errorText(error, t`Could not speak that.`) });
+   894	    })
+   895	    .finally(() => {
+   896	      if (superseded()) return;
+   897	      if (blockedByConsent) return;
+   898	      // The microphone stays shut between sentences while the bot is still writing.
+   899	      if (replyStillWritten()) {
+   900	        set({ phase: "thinking" });
+   901	        deps.waitSound("start");
+   902	        return;
+   903	      }
+   904	      endTurn();
+   905	    });
+   906	}
+   907	
+   908	/** The reply has been said: listen, after the echo guard where the microphone stayed shut. */
+   909	function endTurn(): void {
+   910	  if (ending.hangsUpAfterReply()) {
+   911	    void listen();
+   912	    return;
+   913	  }
+   914	  // The waiting sound of a pause between sentences must not play into the guard's quiet.
+   915	  if (state?.phase === "thinking") deps.waitSound("stop");
+   916	  guardThenListen();
+   917	}
+   918	
+   919	/** The bot hung up: speak the goodbye it wrote, then end — the rest lands in the thread. */
+   920	function onCallEnded(ended: CallEnded): void {
+   921	  if (!state || ended.callId !== callId) return;
+   922	  if (ending.current.kind === "switching" || ending.current.kind === "bot_ended") return;
+   923	  ending.botEnded();
+   924	  if (liveMode) {
+   925	    endCall();
+   926	    return;
+   927	  }
+   928	  // A reply still being said, as it is written or after it landed, ends before the goodbye.
+   929	  const afterReply = streamRunId !== null || state.phase === "speaking";
+   930	  sealStream();
+   931	  const farewell = ended.farewell?.trim();
+   932	  // Nothing to say: hang up instead of waiting out the fallback.
+   933	  if (!farewell) {
+   934	    endCall();
+   935	    return;
+   936	  }
+   937	  speakAndListen(farewell, { queue: afterReply });
+   938	}
+   939	
+   940	function ownDeps(
+   941	  call: Pick<CallDepsContext, "requestContext" | "threadId" | "deviceOnly"> = {},
+   942	): CallDeps {
+   943	  const ownCallId = callId;
+   944	  return productionDeps({
+   945	    callId: ownCallId,
+   946	    autoLanguage: () => autoLanguage,
+   947	    threadId: call.threadId,
+   948	    generation: callSessionGeneration,
+   949	    requestContext: call.requestContext,
+   950	    deviceOnly: call.deviceOnly,
+   951	    onUnauthorized: (own) => {
+   952	      if (deps.send === own.send) endCall();
+   953	    },
+   954	    onFeedLost: () => {
+   955	      if (callId === ownCallId) endCall();
+   956	    },
+   957	  });
+   958	}

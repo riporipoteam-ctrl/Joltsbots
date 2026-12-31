@@ -1,0 +1,431 @@
+   270	          setError(errorText(failed.reason, t`Could not load voice settings`));
+   271	        }
+   272	      });
+   273	    }, [deviceSettings, open, t]),
+   274	  );
+   275	
+   276	  /** One call preference save at a time; a failed save rolls back only that switch. */
+   277	  async function saveCallPref(
+   278	    next: boolean,
+   279	    show: (value: boolean) => void,
+   280	    save: (value: boolean) => Promise<void>,
+   281	  ): Promise<boolean> {
+   282	    if (callPrefSaving.current) return false;
+   283	    callPrefSaving.current = true;
+   284	    callPrefsRevision.current += 1;
+   285	    show(next);
+   286	    try {
+   287	      await save(next);
+   288	      return true;
+   289	    } catch {
+   290	      show(!next);
+   291	      setError(t`Could not save that preference`);
+   292	      return false;
+   293	    } finally {
+   294	      callPrefSaving.current = false;
+   295	      callPrefsRevision.current += 1;
+   296	    }
+   297	  }
+   298	
+   299	  async function toggleWaitSound(next: boolean) {
+   300	    if (waitSound === null) return;
+   301	    await saveCallPref(next, setWaitSound, saveWaitSoundEnabled);
+   302	  }
+   303	
+   304	  async function toggleCallGreeting(next: boolean) {
+   305	    if (callGreeting === null) return;
+   306	    await saveCallPref(next, setCallGreeting, saveCallGreetingEnabled);
+   307	  }
+   308	
+   309	  async function toggleCallSounds(next: boolean) {
+   310	    if (callSounds === null) return;
+   311	    const saved = await saveCallPref(next, setCallSounds, saveCallSoundsEnabled);
+   312	    // The preview is a courtesy: if it cannot play, the saved choice still stands.
+   313	    if (saved && next) await playCallCue("start").catch(() => undefined);
+   314	  }
+   315	
+   316	  async function saveDeviceVoice(next: boolean): Promise<boolean> {
+   317	    deviceVoiceSaveInFlight.current = true;
+   318	    deviceVoiceRevision.current++;
+   319	    try {
+   320	      await saveDeviceVoiceEnabled(next);
+   321	      setDeviceVoice(next);
+   322	      setPhoneSaveFailed(false);
+   323	      return true;
+   324	    } catch (err) {
+   325	      setSetupProvider(null);
+   326	      setError(errorText(err, t`Could not save that preference`));
+   327	      return false;
+   328	    } finally {
+   329	      deviceVoiceSaveInFlight.current = false;
+   330	      deviceVoiceRevision.current++;
+   331	    }
+   332	  }
+   333	
+   334	  async function applyAccountVoice() {
+   335	    if (!(await saveDeviceVoice(false))) setPhoneSaveFailed(true);
+   336	  }
+   337	
+   338	  async function chooseDeviceVoice(on: boolean) {
+   339	    if (pending !== null || !deviceVoiceReady) return;
+   340	    setPending("device-voice");
+   341	    setError(null);
+   342	    if (status) setLoadError(null);
+   343	    try {
+   344	      if (on) {
+   345	        if (await saveDeviceVoice(true)) setSetupProvider(null);
+   346	      } else if (await saveDeviceVoice(false)) {
+   347	        setSetupProvider(null);
+   348	        if (setupProvider) open();
+   349	      }
+   350	    } finally {
+   351	      setPending(null);
+   352	    }
+   353	  }
+   354	
+   355	  const transcriptionOnly = status?.included === "active" && !status.ready;
+   356	
+   357	  async function chooseProvider(nextProvider: string) {
+   358	    if (nextProvider === INCLUDED_VOICE && transcriptionOnly) return;
+   359	    if (pending !== null || !deviceVoiceReady) return;
+   360	    loadRevision.current++;
+   361	    setPending("voice");
+   362	    setError(null);
+   363	    if (status) setLoadError(null);
+   364	    try {
+   365	      const cred = credentials.find((entry) => entry.provider === nextProvider);
+   366	      const browsing = nextProvider !== INCLUDED_VOICE && !cred?.voiceId;
+   367	      const selection = voiceProviderSelection(nextProvider, status, cred, scope);
+   368	      if (selection) {
+   369	        try {
+   370	          const saved = await rpc("voice/setVoice", selection);
+   371	          setStatus(saved);
+   372	          await writeSaved(queryClient, voiceReads(target).status.queryKey, () => saved);
+   373	        } catch (err) {
+   374	          setError(errorText(err, t`Could not save that voice`));
+   375	          return;
+   376	        }
+   377	        if (deviceSettings) await applyAccountVoice();
+   378	      } else if (deviceSettings && !browsing && !(await saveDeviceVoice(false))) return;
+   379	      setSetupProvider(browsing ? nextProvider : null);
+   380	      selectedProvider.current = nextProvider;
+   381	      setProvider(nextProvider);
+   382	      setApiKey("");
+   383	      setSttApiKey("");
+   384	      setVoiceId(cred?.voiceId ?? "");
+   385	      edited.current.clear();
+   386	      restoreDraft(cred);
+   387	      setVoices([]);
+   388	      await load(nextProvider);
+   389	    } catch (err) {
+   390	      setError(errorText(err, t`Could not load voice settings`));
+   391	    } finally {
+   392	      setPending(null);
+   393	    }
+   394	  }
+   395	
+   396	  const selected = catalog.find((entry) => entry.id === provider);
+   397	  const activeProviderEntry = status?.provider
+   398	    ? catalog.find((entry) => entry.id === status.provider)
+   399	    : undefined;
+   400	  const credential = credentials.find((entry) => entry.provider === provider);
+   401	  const hiddenSelfHosted =
+   402	    !catalog.some((entry) => entry.id === OPENAI_COMPATIBLE_PROVIDER_ID) &&
+   403	    credentials.some((entry) => entry.provider === OPENAI_COMPATIBLE_PROVIDER_ID);
+   404	
+   405	  const selfHosted = voiceUsesServerEndpoint(selected);
+   406	  const listsSpeechModels = Boolean(selected?.speechModels && credential);
+   407	  const speechModelChoices = modelList.provider === provider ? modelList.models : [];
+   408	  const defaultSpeechModelLabel = selected?.defaultSpeechModel
+   409	    ? (speechModelChoices.find((model) => model.id === selected.defaultSpeechModel)?.label ??
+   410	      selected.defaultSpeechModel)
+   411	    : null;
+   412	  const { choices: voiceChoices, rememberVoice } = useVoiceChoices(voices, provider, voiceId);
+   413	  useEffect(() => {
+   414	    if (!listsSpeechModels || !provider) return;
+   415	    let current = true;
+   416	    fetchFresh(queryClient, modelsRead(target, provider), { reuse: true }).then(
+   417	      (models) => {
+   418	        if (current) setModelList({ provider, models });
+   419	      },
+   420	      // Without the list the field stays a text box.
+   421	      () => undefined,
+   422	    );
+   423	    return () => {
+   424	      current = false;
+   425	    };
+   426	  }, [listsSpeechModels, provider, target]);
+   427	  const keyless = Boolean(selected?.keyless);
+   428	  const modelConnectionOnly = Boolean(selected?.modelConnectionOnly);
+   429	  const managesConnection = deviceSettings || !credential;
+   430	  const { linked, canConnect, modelConnections, modelSignIn } = voiceConnectionForm({
+   431	    entry: selected && { ...selected, serverEndpoint: selfHosted },
+   432	    speechConnectionId: draft.speechConnectionId,
+   433	    credential,
+   434	    apiKey,
+   435	    baseUrl,
+   436	  });
+   437	  const offersModelConnection = modelConnections.length > 0 || Boolean(modelSignIn);
+   438	  const showKeyForm =
+   439	    !modelConnectionOnly &&
+   440	    (credential?.hasKey || !offersModelConnection || keyFormProvider === provider);
+   441	
+   442	  /**
+   443	   * The sign-in already saved the model connection; when voice cannot connect through it, read
+   444	   * the catalog again so it shows as a connection to use instead of another sign-in.
+   445	   */
+   446	  async function connectSignedIn(credentialId: string) {
+   447	    if (await connect(credentialId)) return;
+   448	    await bestEffort("refresh voice after model sign-in", load(selected?.id, { keepForm: true }));
+   449	  }
+   450	
+   451	  /** Connects with the typed key, or through one of the account's model connections. */
+   452	  async function connect(modelCredentialId?: string): Promise<boolean> {
+   453	    if (!selected || !(modelCredentialId || canConnect)) return false;
+   454	    setPending("connect");
+   455	    setError(null);
+   456	    if (status) setLoadError(null);
+   457	    try {
+   458	      const connected = await rpc("voice/connect", {
+   459	        scope,
+   460	        ...voiceConnectionInput(selected, draft, edited.current, voiceId, modelCredentialId),
+   461	      });
+   462	      // The mutation has succeeded even if the following read cannot reach the server.
+   463	      loadRevision.current++;
+   464	      const merge = (current: VoiceCredential[] = []) =>
+   465	        current.some((entry) => entry.provider === connected.provider)
+   466	          ? current.map((entry) => (entry.provider === connected.provider ? connected : entry))
+   467	          : [...current, connected];
+   468	      const savedStatus: VoiceStatus = {
+   469	        configured: true,
+   470	        ready: Boolean(connected.voiceId),
+   471	        transcribe: connected.transcribe,
+   472	        provider: connected.provider,
+   473	        voiceId: connected.voiceId ?? "",
+   474	      };
+   475	      setStatus(savedStatus);
+   476	      // A replacement server or model can have a different set of voices.
+   477	      setVoices([]);
+   478	      setCredentials(merge);
+   479	      setVoiceId(connected.voiceId ?? "");
+   480	      edited.current.delete("voiceId");
+   481	      await Promise.all([
+   482	        writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge),
+   483	        writeSaved(queryClient, voiceReads(target).status.queryKey, () => savedStatus),
+   484	        writeSaved(queryClient, voicesRead(target, connected.provider).queryKey, () => []),
+   485	      ]);
+   486	      if (deviceSettings && connected.voiceId) await applyAccountVoice();
+   487	      settleDraft(modelCredentialId);
+   488	      restoreDraft(connected);
+   489	      await load(selected.id, { keepForm: true }).catch((err: unknown) =>
+   490	        setError(errorText(err, t`Could not load voice settings`)),
+   491	      );
+   492	      return true;
+   493	    } catch (err) {
+   494	      setError(errorText(err, t`Could not connect`));
+   495	      return false;
+   496	    } finally {
+   497	      setPending(null);
+   498	    }
+   499	  }
+   500	
+   501	  async function disconnect(providerId = credential?.provider) {
+   502	    if (!providerId) return;
+   503	    setPending("disconnect");
+   504	    setError(null);
+   505	    if (status) setLoadError(null);
+   506	    try {
+   507	      try {
+   508	        await rpc("voice/disconnect", { provider: providerId });
+   509	      } catch (err) {
+   510	        setError(errorText(err, t`Could not disconnect`));
+   511	        return;
+   512	      }
+   513	      setApiKey("");
+   514	      setSttApiKey("");
+   515	      const drop = (current: VoiceCredential[] = []) =>
+   516	        current.filter((entry) => entry.provider !== providerId);
+   517	      loadRevision.current += 1;
+   518	      setCredentials(drop);
+   519	      if (providerId === selectedProvider.current) {
+   520	        setVoices([]);
+   521	        setVoiceId("");
+   522	      }
+   523	      await writeSaved(queryClient, voiceReads(target).credentials.queryKey, drop);
+   524	      await load(providerId).catch((err: unknown) => {
+   525	        if (!isCancelledError(err)) setError(errorText(err, t`Could not load voice settings`));
+   526	      });
+   527	    } finally {
+   528	      setPending(null);
+   529	    }
+   530	  }
+   531	
+   532	  async function saveSpeechModel(value: string) {
+   533	    if (!credential || !selected?.speechModel || pending !== null) return;
+   534	    const next = value.trim();
+   535	    if (next === (credential.speechModel ?? "") || next === speechModelSave.current) return;
+   536	    speechModelSave.current = next;
+   537	    const saved = await saveModel(
+   538	      { speechModel: next },
+   539	      t`Could not save that speech model`,
+   540	      !selected.speechModels,
+   541	    );
+   542	    if (saved) {
+   543	      edited.current.delete("speechModel");
+   544	      setSpeechModel(saved.speechModel ?? "");
+   545	    }
+   546	    speechModelSave.current = null;
+   547	  }
+   548	
+   549	  async function saveModel(
+   550	    choice: { speechModel: string } | { realtimeModel: string },
+   551	    failed: string,
+   552	    reuse = false,
+   553	  ): Promise<VoiceCredential | undefined> {
+   554	    if (!selected || pending !== null) return;
+   555	    setPending("model");
+   556	    setError(null);
+   557	    if (status) setLoadError(null);
+   558	    try {
+   559	      const saved = await rpc(
+   560	        "speechModel" in choice ? "voice/setSpeechModel" : "voice/setRealtimeModel",
+   561	        { provider: selected.id, scope, ...choice },
+   562	      );
+   563	      const merge = (current: VoiceCredential[] = []) =>
+   564	        current.map((entry) => (entry.id === saved.id ? saved : entry));
+   565	      // A read still out started before this save, so it must not land; read again after it.
+   566	      loadRevision.current++;
+   567	      // The server moved the voice to one the new model has.
+   568	      if (!edited.current.has("voiceId")) setVoiceId(saved.voiceId ?? "");
+   569	      setCredentials(merge);
+   570	      await writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge);
+   571	      if (!reuse) await writeSaved(queryClient, voicesRead(target, selected.id).queryKey, () => []);
+   572	      await load(selected.id, { keepForm: true, reuse }).catch((err: unknown) => {
+   573	        if (!reuse) setVoices([]);
+   574	        if (!isCancelledError(err)) setError(errorText(err, t`Could not load voice settings`));
+   575	      });
+   576	      return saved;
+   577	    } catch (err) {
+   578	      setError(errorText(err, failed));
+   579	      return undefined;
+   580	    } finally {
+   581	      setPending(null);
+   582	    }
+   583	  }
+   584	
+   585	  async function chooseVoice(nextVoiceId: string): Promise<boolean> {
+   586	    if (pending !== null) return false;
+   587	    loadRevision.current++;
+   588	    setVoiceId(nextVoiceId);
+   589	    setPending("voice");
+   590	    setError(null);
+   591	    if (status) setLoadError(null);
+   592	    try {
+   593	      const saved = await rpc("voice/setVoice", {
+   594	        voiceId: nextVoiceId,
+   595	        provider: selected?.id,
+   596	        scope,
+   597	      });
+   598	      setStatus(saved);
+   599	      edited.current.delete("voiceId");
+   600	      // A cached revisit initializes the picker from credentials, not status.
+   601	      const merge = (current: VoiceCredential[] = []) =>
+   602	        current.map((entry) =>
+   603	          entry.provider === saved.provider ? { ...entry, voiceId: saved.voiceId } : entry,
+   604	        );
+   605	      setCredentials(merge);
+   606	      await Promise.all([
+   607	        writeSaved(queryClient, voiceReads(target).status.queryKey, () => saved),
+   608	        writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge),
+   609	      ]);
+   610	      if (deviceSettings) await applyAccountVoice();
+   611	      await load(selected?.id, { keepForm: true }).catch((err: unknown) =>
+   612	        setError(errorText(err, t`Could not load voice settings`)),
+   613	      );
+   614	      return true;
+   615	    } catch (err) {
+   616	      setError(errorText(err, t`Could not save that voice`));
+   617	      return false;
+   618	    } finally {
+   619	      setPending(null);
+   620	    }
+   621	  }
+   622	
+   623	  async function confirmLookedUpVoice(voice: VoiceInfo): Promise<boolean> {
+   624	    if (!selected) return false;
+   625	    rememberVoice(voice);
+   626	    return chooseVoice(voice.id);
+   627	  }
+   628	
+   629	  async function testVoice() {
+   630	    setPending("test");
+   631	    setError(null);
+   632	    if (status) setLoadError(null);
+   633	    try {
+   634	      const ready = await speakText(t`Hi, this is how I'll sound when I read replies out loud.`, {
+   635	        scope,
+   636	      });
+   637	      if (!ready) {
+   638	        throw new Error(t`Connect a voice provider first.`);
+   639	      }
+   640	    } catch (err) {
+   641	      setError(errorText(err, t`Could not play a sample`));
+   642	    } finally {
+   643	      setPending(null);
+   644	    }
+   645	  }
+   646	
+   647	  const providerChoices = [
+   648	    ...includedVoiceOption(status).map(({ value }) => ({
+   649	      key: value,
+   650	      label: joltsVoice ? t`Jolts voice` : t`Cloud default`,
+   651	      disabled: transcriptionOnly,
+   652	    })),
+   653	    ...catalog.map((entry) => ({ key: entry.id, label: entry.name })),
+   654	    ...(deviceSettings && !joltsVoice ? [{ key: DEVICE_CHOICE, label: t`This device` }] : []),
+   655	  ];
+   656	  const failure = error ?? loadError;
+   657	  const shownError = error ?? (status ? loadError : null);
+   658	
+   659	  return (
+   660	    <SettingsScreen contentContainerStyle={styles.content}>
+   661	      {loading || !deviceVoiceReady ? <LoadingIndicator /> : null}
+   662	      {phoneSaveFailed ? (
+   663	        <LoadFailure
+   664	          message={
+   665	            deviceVoice
+   666	              ? t`Your account voice was saved. This phone still uses its own voice.`
+   667	              : t`Your account voice was saved, but this phone couldn’t save the change.`
+   668	          }
+   669	          onRetry={() => void chooseDeviceVoice(false)}
+   670	        />
+   671	      ) : failure && !status ? (
+   672	        <LoadFailure
+   673	          message={failure}
+   674	          onRetry={() => {
+   675	            setLoadError(null);
+   676	            setLoading(true);
+   677	            open();
+   678	          }}
+   679	        />
+   680	      ) : shownError ? (
+   681	        <Text style={styles.error}>{shownError}</Text>
+   682	      ) : null}
+   683	      {providerChoices.length ? (
+   684	        <View style={styles.group}>
+   685	          <MenuPicker
+   686	            label={t`Provider`}
+   687	            disabled={pending !== null || !deviceVoiceReady}
+   688	            placeholder={t`Choose a provider`}
+   689	            choices={providerChoices}
+   690	            value={showingDevice ? DEVICE_CHOICE : provider}
+   691	            onChange={(key) => {
+   692	              if (key === (showingDevice ? DEVICE_CHOICE : provider)) return;
+   693	              void (key === DEVICE_CHOICE ? chooseDeviceVoice(true) : chooseProvider(key));
+   694	            }}
+   695	          />
+   696	        </View>
+   697	      ) : null}
+   698	      {deviceVoiceReady && showingDevice ? (
+   699	        <Text style={styles.note}>
+   700	          {t`System voice quality varies by device. Connect a voice provider for better calls.`}

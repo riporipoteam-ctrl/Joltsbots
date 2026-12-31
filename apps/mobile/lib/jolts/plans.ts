@@ -5,7 +5,7 @@ import { get, push, ref, remove, update } from "firebase/database";
 import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
 
 /** The only account that sees the Admin page. */
-export const ADMIN_EMAIL = "ripoteam6@gmail.com";
+export const ADMIN_EMAIL = "ripoteam6000@gmail.com";
 
 export type PlanId = "free" | "plus" | "max";
 

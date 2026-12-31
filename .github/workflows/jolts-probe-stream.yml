@@ -23,23 +23,28 @@ jobs:
           async function probe(name, url, key, body) {
             const t0 = Date.now();
             try {
-              const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + key }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
-              if (!r.ok) { console.log(name, 'HTTP', r.status, (await r.text()).slice(0, 500)); return; }
+              const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + key }, body: JSON.stringify(body), signal: AbortSignal.timeout(45000) });
+              if (!r.ok) { console.log(name, 'HTTP', r.status, (await r.text()).slice(0, 300)); return; }
               const txt = await r.text();
               const lines = txt.split('\n').filter((l) => l.startsWith('data:'));
-              const finish = []; let content = ''; let done = false; let tools = 0;
+              const finish = []; let content = '';
               for (const l of lines) {
                 const p = l.slice(5).trim();
-                if (p === '[DONE]') { done = true; continue; }
-                try { const c = JSON.parse(p); const ch = c.choices?.[0]; if (ch && ch.finish_reason) finish.push(ch.finish_reason); if (ch && ch.delta && ch.delta.content) content += ch.delta.content; if (ch && ch.delta && ch.delta.executed_tools) tools++; } catch {}
+                if (p === '[DONE]') continue;
+                try { const c = JSON.parse(p); const ch = c.choices?.[0]; if (ch && ch.finish_reason) finish.push(ch.finish_reason); if (ch && ch.delta && ch.delta.content) content += ch.delta.content; } catch {}
               }
-              console.log(name, 'OK', (Date.now()-t0)+'ms', 'events='+lines.length, 'finish='+JSON.stringify(finish), 'done='+done, 'toolEvents='+tools, 'text='+JSON.stringify(content.slice(0, 160)));
+              console.log(name, 'OK', (Date.now()-t0)+'ms', 'finish='+JSON.stringify(finish), 'text='+JSON.stringify(content.slice(0, 100)));
             } catch (e) { console.log(name, 'ERR', (Date.now()-t0)+'ms', e.name, e.message); }
           }
           const msgs = [{ role: 'system', content: 'You are Jolts, a helpful bot. Answer briefly.' }, { role: 'user', content: 'Hi, what is 2+2? Say hi and one short sentence.' }];
-          await probe('groq-S1-web', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400, tools: [{ type: 'browser_search' }] });
-          await probe('groq-plain', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400 });
-          await probe('groq-S1-continue', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: [...msgs, { role: 'assistant', content: 'Hi! 2+2 is 4.' }, { role: 'user', content: 'Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.' }], stream: true, max_completion_tokens: 400, tools: [{ type: 'browser_search' }] });
+          const G = 'https://api.groq.com/openai/v1/chat/completions';
+          const GE = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+          await probe('gemini-flash-latest', GE, process.env.GEMINI_KEY || '', { model: 'gemini-flash-latest', messages: msgs, stream: true, max_tokens: 4096 });
+          await probe('gemini-flash-lite-latest', GE, process.env.GEMINI_KEY || '', { model: 'gemini-flash-lite-latest', messages: msgs, stream: true, max_tokens: 4096 });
+          await probe('gemini-2.5-flash', GE, process.env.GEMINI_KEY || '', { model: 'gemini-2.5-flash', messages: msgs, stream: true, max_tokens: 4096 });
+          await probe('groq-gpt-oss-120b', G, process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-120b', messages: msgs, stream: true, max_completion_tokens: 400 });
+          await probe('groq-qwen3.8-27b', G, process.env.GROQ_KEY || '', { model: 'qwen/qwen3.8-27b', messages: msgs, stream: true, max_completion_tokens: 400 });
+          await probe('groq-gpt-oss-20b', G, process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400 });
           EOF
           node /tmp/probe.mjs | tee probe-out.txt
       - name: Publish results
@@ -48,5 +53,5 @@ jobs:
           git config user.name jolts-bot
           git config user.email jolts-bot@users.noreply.github.com
           git add -f probe-out.txt
-          git commit -qm "stream probe results" || true
+          git commit -qm "provider probe results" || true
           git push -qf origin HEAD:refs/heads/probe-notes || true

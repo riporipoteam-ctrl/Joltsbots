@@ -7,36 +7,35 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with:
+          node-version: 22
       - name: Probe stream
-        env:
-          GROQ_KEY: $${{ secrets.GROQ_API_KEY }}}
-          GEMINI_KEY: $${{ secrets.GEMINI_API_KEY }}}
         run: |
-          set -euo
-cat > /tmp/probe.m js <<'EOF'
-import { appendFileSync } from "node:fs";
-async function probe(name, url, key, body) {
-  const t0 = Date.now();
-  try {
-    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: "Bearer " + key }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
-    if (!r.ok) { console.log(name, "HTTP", r.status, (await r.text()).slice(0, 500)); return; }
-    const txt = await r.text();
-    const lines = txt.split("\n").filter((l) => l.startsWith("data:"));
-    let finish = []; let content = ""; let done = false; let tools = 0;
-    for (const l of lines) {
-      const p = l.slice(5).trim();
-      if (p === "[DONE]") { done = true; continue; }
-      try { const c = JSON.parse(p); const ch = c.choices?.[0]; if (ch?.finish_reason) finish.push(ch.finish_reason); if (ch?.delta?.content) content += ch.delta.content; if (ch?.delta?.executed_tools) tools++; } catch {}
-    }
-    console.log(name, "OK", (Date.now()-t0)+"ms", "events="+lines.length, "finish="+JSON.stringify(finish), "done="+done, "toolEvents="+tools, "text="+JSON.stringify(content.slice(0, 120)));
-  } catch (e) { console.log(name, "ERR", (Date.now()-t0)+"ms", e.name, e.message); }
-}
-const msgs = [{ role: "system", content: "You are Jolts, a helpful bot. Answer briefly." }, { role: "user", content: "Hi, what is 2+2? For example: what weather today? say hi and One short sentence." }];
-await probe("groq-S1-web", "https://api.groq.com/openai/v1/chat/completions", process.env.GROQ_KEY || "", { model: "openai/gpt-oss-20b", messages: msgs, stream: true, max_completion_tokens: 400, tools: [{ type: "browser_search" }] });
-await probe("groq-plain", "https://api.groq.com/openai/v1/chat/completions", process.env.GROQ_KEY || "", { model: "openai/gpt-oss-20b", messages: msgs, stream: true, max_completion_tokens: 400 });
-await probe("groq-S1-continue", "https://api.groq.com/openai/v1/chat/completions", process.env.GROQ_KEY || "", { model: "openai/gpt-oss-20b", messages: [...msgs, { role: "assistant", content: "Hi! 2+2 is 4." }, { role: "user", content: "Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks." } ], stream: true, max_completion_tokens: 400, tools: [{ type: "browser_search" }] });
-EOF
-node /tmp/probe.mjs
+          cat > /tmp/probe.mjs <<'EOF'
+          async function probe(name, url, key, body) {
+            const t0 = Date.now();
+            try {
+              const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + key }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+              if (!r.ok) { console.log(name, 'HTTP', r.status, (await r.text()).slice(0, 500)); return; }
+              const txt = await r.text();
+              const lines = txt.split('\n').filter((l) => l.startsWith('data:'));
+              const finish = []; let content = ''; let done = false; let tools = 0;
+              for (const l of lines) {
+                const p = l.slice(5).trim();
+                if (p === '[DONE]') { done = true; continue; }
+                try { const c = JSON.parse(p); const ch = c.choices?.[0]; if (ch && ch.finish_reason) finish.push(ch.finish_reason); if (ch && ch.delta && ch.delta.content) content += ch.delta.content; if (ch && ch.delta && ch.delta.executed_tools) tools++; } catch {}
+              }
+              console.log(name, 'OK', (Date.now()-t0)+'ms', 'events='+lines.length, 'finish='+JSON.stringify(finish), 'done='+done, 'toolEvents='+tools, 'text='+JSON.stringify(content.slice(0, 160)));
+            } catch (e) { console.log(name, 'ERR', (Date.now()-t0)+'ms', e.name, e.message); }
+          }
+          const msgs = [{ role: 'system', content: 'You are Jolts, a helpful bot. Answer briefly.' }, { role: 'user', content: 'Hi, what is 2+2? Say hi and one short sentence.' }];
+          await probe('groq-S1-web', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400, tools: [{ type: 'browser_search' }] });
+          await probe('groq-plain', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400 });
+          await probe('groq-S1-continue', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: [...msgs, { role: 'assistant', content: 'Hi! 2+2 is 4.' }, { role: 'user', content: 'Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.' }], stream: true, max_completion_tokens: 400, tools: [{ type: 'browser_search' }] });
+          EOF
+          node /tmp/probe.mjs

@@ -189,9 +189,21 @@ export type AdminUser = {
 
 /** Every account in the database, for the owner's Admin page. */
 export async function listUsers(): Promise<AdminUser[]> {
-  const all = (await get(ref(firebaseDb(), [JOLTS_ROOT, "users"].join("/")))).val() as
-    | Record<string, Record<string, unknown>>
-    | null;
+  const authNow = firebaseAuth().currentUser;
+  let all: Record<string, Record<string, unknown>> | null = null;
+  try {
+    all = (await get(ref(firebaseDb(), [JOLTS_ROOT, "users"].join("/")))).val() as
+      | Record<string, Record<string, unknown>>
+      | null;
+  } catch {
+    // The database rules let each account read only its own record, so the whole list is
+    // refused. The Admin page still works for the signed-in account: read just that record.
+    all = null;
+  }
+  if (!all && authNow) {
+    const mine = (await get(userRef(authNow.uid)).catch(() => null))?.val() as Record<string, unknown> | null;
+    if (mine) all = { [authNow.uid]: mine };
+  }
   const users: AdminUser[] = [];
   for (const [uid, raw] of Object.entries(all ?? {})) {
     if (!raw || typeof raw !== "object") continue;

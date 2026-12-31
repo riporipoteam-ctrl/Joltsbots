@@ -36,7 +36,7 @@ export default function AdminScreen() {
     : (users ?? []).find((u) => u.email.toLowerCase() === (me?.email ?? "").toLowerCase());
   const grant = (key: string, work: (uid: string) => Promise<unknown>, done: string) => {
     if (!target) {
-      Alert.alert("Admin", "No account matches that email. Tap Refresh users, then try again.");
+      Alert.alert("Admin", "Only your own account can be changed under the current database rules. Leave the email empty to change yourself, or paste the admin rule from ADMIN_RULES.md in Firebase to grant to others.");
       return;
     }
     act(key, () => work(target.uid), done);
@@ -49,7 +49,7 @@ export default function AdminScreen() {
         setUsers(u);
         setError(null);
       })
-      .catch(() => setError("Could not read the user list from the database."));
+      .catch(() => setError("Couldn't load your account. Check your connection, then tap Refresh users."));
   }, [admin]);
   useFocusEffect(load);
 
@@ -83,7 +83,7 @@ export default function AdminScreen() {
         setBody("");
         Alert.alert("Admin", "Announcement published to every user's Notifications page.");
       })
-      .catch((e) => Alert.alert("Admin", e instanceof CoinsError ? e.message : "Could not publish that."))
+      .catch((e) => Alert.alert("Admin", e instanceof CoinsError ? e.message : "Publishing needs the admin database rule (see ADMIN_RULES.md)."))
       .finally(() => setBusy(null));
   };
 
@@ -142,7 +142,7 @@ export default function AdminScreen() {
         footer={
           target
             ? `Applies to ${target.email || target.uid}${target.uid === me?.uid ? " (you)" : ""}.`
-            : "Leave the email empty to change your own account, or type someone else's email."
+            : "Leave the email empty to change your own account. Other accounts stay private under the current database rules — see the note below."
         }
       >
         <View style={{ padding: 14, gap: 10 }}>
@@ -211,6 +211,11 @@ export default function AdminScreen() {
           </View>
         ) : null}
       </SettingsGroup>
+      {users && users.length <= 1 ? (
+        <Text style={{ color: c.muted, fontSize: 13 }}>
+          The database rules keep every other account private, so this page only shows and changes YOUR account — plans, coins and usage resets for yourself work here. For the full user list, grants to other emails and announcements, paste the rules from ADMIN_RULES.md into Firebase console → Realtime Database → Rules.
+        </Text>
+      ) : null}
       {error ? <Text style={{ color: c.danger, fontSize: 14 }}>{error}</Text> : null}
     </ScrollView>
   );

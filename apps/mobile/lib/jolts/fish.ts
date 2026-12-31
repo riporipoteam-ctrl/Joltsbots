@@ -6,7 +6,7 @@ const FISH_URL = "https://api.fish.audio/v1/tts";
 /** "Sarah", a public Fish Audio voice. */
 export const FISH_DEFAULT_VOICE = "933563129e564b19a115bedd57b7406a";
 
-/** Public Fish Audio voices that work on the free S3 Pro model; shown in Voice settings. */
+/** Public Fish Audio voices that work on the free S2.1 Pro model; shown in Voice settings. */
 export const FISH_VOICES: { id: string; label: string }[] = [
   { id: "933563129e564b19a115bedd57b7406a", label: "Sarah" },
   { id: "b347db033a6549378b48d00acb0d06cd", label: "Selene" },
@@ -59,7 +59,7 @@ export async function fishSpeak(text: string, signal?: AbortSignal, voice?: stri
     headers: {
       Authorization: `Bearer ${key}`,
       "Content-Type": "application/json",
-      model: "s3-pro-free",
+      model: "s2.1-pro-free",
     },
     body: JSON.stringify({
       text: text.slice(0, 2000),

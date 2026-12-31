@@ -1615,7 +1615,7 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
     case "voice/voices":
       return FISH_VOICES.map((voice) => ({ id: voice.id, label: voice.label }));
     case "voice/models":
-      return [{ id: "s3-pro-free", label: "Jolts voice" }];
+      return [{ id: "s2.1-pro-free", label: "Jolts voice" }];
     case "voice/setVoice": {
       const voiceId = s(input.voiceId) ?? "";
       if (!FISH_VOICES.some((voice) => voice.id === voiceId))

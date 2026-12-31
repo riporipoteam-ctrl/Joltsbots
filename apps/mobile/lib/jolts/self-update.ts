@@ -4,7 +4,7 @@ import { AppState } from "react-native";
 import * as Updates from "expo-updates";
 
 /** The JS version this bundle carries; bump with app.json "version" on every release. */
-export const JOLTS_JS_VERSION = "1.0.46";
+export const JOLTS_JS_VERSION = "1.0.47";
 let busy = false;
 /** What the last update check did, shown in Settings so a stuck update can be diagnosed. */
 export let updateStatus = "not checked yet";

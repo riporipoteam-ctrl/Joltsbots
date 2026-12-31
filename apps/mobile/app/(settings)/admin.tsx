@@ -2,6 +2,7 @@
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { firebaseAuth } from "../../lib/jolts/firebase";
 import { SettingsGroup, SettingsRow } from "../../components/settings/settings-group";
 import { Field } from "../../lib/jolts/ui";
 import {
@@ -27,6 +28,19 @@ export default function AdminScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [targetEmail, setTargetEmail] = useState("");
+  const me = firebaseAuth().currentUser;
+  const wanted = targetEmail.trim().toLowerCase();
+  const target = wanted
+    ? (users ?? []).find((u) => u.email.toLowerCase() === wanted || u.uid === targetEmail.trim())
+    : (users ?? []).find((u) => u.email.toLowerCase() === (me?.email ?? "").toLowerCase());
+  const grant = (key: string, work: (uid: string) => Promise<unknown>, done: string) => {
+    if (!target) {
+      Alert.alert("Admin", "No account matches that email. Tap Refresh users, then try again.");
+      return;
+    }
+    act(key, () => work(target.uid), done);
+  };
 
   const load = useCallback(() => {
     if (!admin) return;
@@ -123,6 +137,34 @@ export default function AdminScreen() {
         </View>
       </SettingsGroup>
 
+      <SettingsGroup
+        label="Give a plan or coins"
+        footer={
+          target
+            ? `Applies to ${target.email || target.uid}${target.uid === me?.uid ? " (you)" : ""}.`
+            : "Leave the email empty to change your own account, or type someone else's email."
+        }
+      >
+        <View style={{ padding: 14, gap: 10 }}>
+          <Field
+            label="Account email (empty = you)"
+            value={targetEmail}
+            onChangeText={setTargetEmail}
+            placeholder={me?.email ?? "name@example.com"}
+            autoCapitalize="none"
+            keyboardType="email-address"
+          />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {chip("Free", () => grant("g:free", (uid) => adminSetPlan(uid, "free"), "Set to Free."))}
+            {chip("Plus", () => grant("g:plus", (uid) => adminSetPlan(uid, "plus"), "Plus granted."))}
+            {chip("Max", () => grant("g:max", (uid) => adminSetPlan(uid, "max"), "Max granted."))}
+            {chip("+1,000 coins", () => grant("g:c1", (uid) => adminAddCoins(uid, 1000), "+1,000 coins."))}
+            {chip("+15,000 coins", () => grant("g:c15", (uid) => adminAddCoins(uid, 15000), "+15,000 coins."))}
+            {chip("Reset usage", () => grant("g:r", (uid) => adminResetUsage(uid), "Usage limits reset."))}
+          </View>
+        </View>
+      </SettingsGroup>
+
       <SettingsGroup label="Everyone">
         <SettingsRow
           title="Reset usage limits for everyone"
@@ -139,7 +181,7 @@ export default function AdminScreen() {
           <View key={u.uid} style={{ padding: 14, gap: 8 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
               <Text numberOfLines={1} style={{ color: c.text, fontSize: 16, fontWeight: "700", flex: 1 }}>
-                {u.email || u.name || u.uid}
+                {u.email || u.name || u.uid}{u.uid === me?.uid ? " · you" : ""}
               </Text>
               <Text style={{ color: u.banned ? c.danger : c.muted, fontSize: 13, fontWeight: "600" }}>
                 {u.banned ? "BANNED" : PLAN_NAME[u.plan]}

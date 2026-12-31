@@ -1,0 +1,15 @@
+gemini-flash-latest HTTP 402 [{
+  "error": {
+    "code": 402,
+    "message": "Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Adding funds can also move you to a higher tier with higher rate limits. See your progress at https://aistudio.goo
+gemini-flash-lite-latest HTTP 402 [{
+  "error": {
+    "code": 402,
+    "message": "Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Adding funds can also move you to a higher tier with higher rate limits. See your progress at https://aistudio.goo
+gemini-2.5-flash HTTP 402 [{
+  "error": {
+    "code": 402,
+    "message": "Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Adding funds can also move you to a higher tier with higher rate limits. See your progress at https://aistudio.goo
+groq-gpt-oss-120b OK 489ms finish=["stop"] text="Hi! 2 + 2 equals 4."
+groq-qwen3.8-27b OK 381ms finish=["stop"] text="Hi! 2+2 equals 4."
+groq-gpt-oss-20b OK 252ms finish=["stop"] text="Hi! 2+2 equals 4."

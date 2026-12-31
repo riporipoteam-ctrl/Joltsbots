@@ -11,6 +11,9 @@ jobs:
       GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
       GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: jolts-firebase
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,4 +41,12 @@ jobs:
           await probe('groq-plain', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: msgs, stream: true, max_completion_tokens: 400 });
           await probe('groq-S1-continue', 'https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_KEY || '', { model: 'openai/gpt-oss-20b', messages: [...msgs, { role: 'assistant', content: 'Hi! 2+2 is 4.' }, { role: 'user', content: 'Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.' }], stream: true, max_completion_tokens: 400, tools: [{ type: 'browser_search' }] });
           EOF
-          node /tmp/probe.mjs
+          node /tmp/probe.mjs | tee probe-out.txt
+      - name: Publish results
+        if: always()
+        run: |
+          git config user.name jolts-bot
+          git config user.email jolts-bot@users.noreply.github.com
+          git add -f probe-out.txt
+          git commit -qm "stream probe results" || true
+          git push -qf origin HEAD:refs/heads/probe-notes || true

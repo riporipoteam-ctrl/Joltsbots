@@ -233,7 +233,10 @@ export default function VoiceSettings() {
     useCallback(() => {
       open();
       setSetupProvider(null);
-      if (!deviceSettings || joltsVoice) return;
+      if (!deviceSettings || joltsVoice) {
+        setDeviceVoiceReady(true);
+        return;
+      }
       const revision = ++deviceVoiceRevision.current;
       void loadDeviceVoiceEnabled()
         .then((value) => {

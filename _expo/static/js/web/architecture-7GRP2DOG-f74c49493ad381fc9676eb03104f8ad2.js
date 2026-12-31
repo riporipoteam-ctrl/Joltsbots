@@ -1,0 +1,3 @@
+var _sentryDebugIds,_sentryDebugIdIdentifier;void 0===_sentryDebugIds&&(_sentryDebugIds={});try{var stack=(new Error).stack;stack&&(_sentryDebugIds[stack]="69e95903-4fbf-4ea8-8243-250f5c8f4ad1",_sentryDebugIdIdentifier="sentry-dbid-69e95903-4fbf-4ea8-8243-250f5c8f4ad1")}catch(e){}
+var SENTRY_RELEASE;SENTRY_RELEASE={name: "jolts", version: "1.0.51"};
+__d(function(g,r,i,a,m,e,d){Object.defineProperty(e,"__esModule",{value:!0}),Object.defineProperty(e,"ArchitectureModule",{enumerable:!0,get:function(){return r(d[0]).ArchitectureModule}}),Object.defineProperty(e,"createArchitectureServices",{enumerable:!0,get:function(){return r(d[0]).createArchitectureServices}}),r(d[1])},2565,[2566,2558]);

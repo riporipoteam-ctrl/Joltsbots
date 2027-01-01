@@ -1,0 +1,56 @@
+### apps/mobile/lib/jolts/groq.ts
+219: const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything. If you were inside an html code block, do not write a ne
+234:   for (let part = 0; part < 18; part++) {
+247:       if (!partial.trim() || part >= 17) {
+265:     const openHtml = /<html[\s>]/i.test(total) && !/<\/html\s*>\s*$/i.test(total);
+266:     if (r.finish !== "length" && !openFence && !openHtml) break;
+267:     if (part >= 17 || total.length > 90000) break;
+### apps/mobile/lib/jolts/server.ts
+188:   pages?: { id: string; version: number; title: string }[];
+320:   const pages = (message.pages ?? []).map((p) => ({ kind: "page" as const, pageId: p.id, version: p.version, title: p.title }));
+900: function joinHtmlPiece(doc: string, piece: string): { doc: string; separate: boolean } {
+917: async function upsertPage(uid: string, botId: string, name: string, html: string): Promise<{ id: string; version: number; title: string }> {
+935: function toPageSummary(id: string, p: StoredPage) {
+952: function toPageDetail(id: string, p: StoredPage) {
+980:         const joined = joinHtmlPiece(last.body, body);
+1004:           pages.push(await upsertPage(uid, botId, d.name, d.body));
+1013:   return { files, pages };
+1228:     const madePages = savedCode.pages;
+1250:       ...(madePages.length ? { pages: madePages } : {}),
+1782:     case "pages/list": {
+1793:     case "pages/get": {
+1799:     case "pages/pin": {
+1808:     case "pages/rename": {
+1816:     case "pages/remove": {
+1820:     case "pages/setVisibility": {
+1828:     case "pages/chatPins":
+### apps/mobile/lib/pages/pages.ts
+229:   // A website the bot wrote as one complete HTML file: show it as it is; the preview adds the sandbox policy.
+### apps/mobile/components/media/sandboxed-html-preview.tsx
+6: const PREVIEW_CSP =
+8: function withPreviewNetworkCsp(html: string): string {
+9:   const meta = '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">';
+69:         source={{ html: appShell ? html : withPreviewNetworkCsp(html), baseUrl: "about:blank" }}
+=== saveCodeFiles snip ===
+async function saveCodeFiles(uid: string, botId: string, text: string): Promise<{ files: NonNullable<StoredMessage["files"]>; pages: { id: string; version: number; title: string }[] }> {
+  const files: NonNullable<StoredMessage["files"]> = [];
+  const pages: { id: string; version: number; title: string }[] = [];
+  const blocks = [...text.matchAll(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g)];
+  // One website per reply: a continued piece is part of the same file, never a second website.html.
+  const docs: { name: string; body: string; html: boolean }[] = [];
+  for (const [, before, langRaw, body] of blocks) {
+    if (!body || body.trim().length < 80) continue;
+    const lang = (langRaw ?? "").toLowerCase();
+    const named = (before ?? "").match(/([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i)?.[1];
+    const isHtml = 
+=== helper snip ===
+const HTML_DOC_START = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
+const HTML_COMPLETE = /<\/html\s*>\s*$/i;
+
+function pageTitleOf(html: string, fallback: string): string {
+  const t = /<title[^>]*>([\s\S]{0,160}?)<\/title>/i.exec(html)?.[1]?.replace(/\s+/g, " ").trim();
+  const title = t || fallback.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
+  return (title || "Website").slice(0, 200);
+}
+
+/** Puts a continued piece of one website back inside the same document instead of making a second file. *

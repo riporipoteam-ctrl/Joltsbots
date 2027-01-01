@@ -21,6 +21,7 @@ import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
 import { claimDailyCoins, isAdminEmail, isBanned } from "./plans";
 import { FISH_DEFAULT_VOICE, FISH_VOICES, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
 import { transcribeVoice, transcriptionConfigured } from "./transcribe";
+import { searchWeb } from "./search";
 import { authErrorText } from "./session";
 
 import { JOLTS_API_BASE } from "../api/server-config";
@@ -312,7 +313,7 @@ async function mainChatId(uid: string, botId: string, bot?: StoredBot): Promise<
 function blocksFor(message: StoredMessage) {
   let text = message.text ?? "";
   if (message.role === "error") text = `⚠️ ${text}`;
-  const sources = (message.sources ?? []).filter((s) => s?.url);
+  const sources = message.callId ? [] : (message.sources ?? []).filter((s) => s?.url);
   if (sources.length) text += `\n\nSources:\n${sources.map((s) => `- [${s.title || s.url}](${s.url})`).join("\n")}`;
   const files = (message.files ?? []).filter((f) => f?.id).map((f) => ({ kind: "file", artifactId: f.id, mimeType: f.mimeType, name: f.name, size: Math.max(0, Math.floor(f.size || 0)) }));
   return [{ kind: "text", text }, ...files];
@@ -713,7 +714,7 @@ async function sendToBot(uid: string, input: { botId?: string; groupId?: string;
     return { seq: userSeq, runId, taskId: runId };
   }
   const turns = await turnsFor(uid, history, bot, typed, files);
-  if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, no lists, no markdown, no links.` };
+  if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, plain speech only: no lists, no markdown, no links, no URLs, and never say "Sources" or read source titles aloud.` };
   void reply(uid, botId, chatId, bot, turns, runId, undefined, callId);
   return { seq: userSeq, runId, taskId: runId };
 }
@@ -1022,6 +1023,24 @@ function withFiles(text: string, files: StoredFile[]): string | ContentPart[] {
   return [{ type: "text", text: body || "What's in this picture?" }, ...parts];
 }
 
+const SEARCH_SKIP = /^(hi|hello|hey|yo|sup|thanks|thank you|ok|okay|yes|no|cool|nice|lol|good (morning|afternoon|evening|night))[\s!.?]*$/i;
+const SEARCH_WANT = /\b(search|google|look ?up|find out|latest|news|today|tonight|current|currently|weather|forecast|price|cost|score|stock|who is|who was|what is|what's|whats|when is|when did|where is|how much|how many|tell me about|explain|define|meaning of|release date|update on|trending|near me)\b/i;
+function wantsWebSearch(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length < 3 || SEARCH_SKIP.test(t)) return false;
+  return t.includes("?") || SEARCH_WANT.test(t);
+}
+function withSearchContext(turns: ChatTurn[], query: string, results: { title: string; url: string; snippet?: string }[]): ChatTurn[] {
+  if (!turns.length) return turns;
+  const lines = results.length
+    ? results.map((r, i) => "[" + (i + 1) + "] " + r.title + "\nURL: " + r.url + "\n" + (r.snippet || "")).join("\n\n")
+    : "The web search returned no results.";
+  const context = "\n\nLIVE WEB SEARCH for \"" + query.slice(0, 300) + "\":\n" + lines + "\n\nAnswer using these real results. Cite them like [1] in normal chat replies. Never invent facts, links, titles or sources. If the results are about something else or do not answer the question (for example no result mentions the exact thing asked about), say plainly that you could not find a reliable answer — do not guess. If you are on a voice call, just say the answer in plain speech.";
+  const first = turns[0];
+  if (first && first.role === "system" && typeof first.content === "string")
+    return [{ ...first, content: first.content + context }, ...turns.slice(1)];
+  return [{ role: "system", content: context.trim() }, ...turns];
+}
 async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string, callId?: string, crossBot = false) {
   replying.add(chatId);
   const startedAt = new Date().toISOString();
@@ -1064,7 +1083,16 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       model = S1_MODEL;
       note = `\n\n_You've used all your Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st — or earn Jolt coins in Settings → Plans for more._`;
     }
+    const askedNow = (() => {
+      const u = [...turns].reverse().find((t) => t.role === "user");
+      return typeof u?.content === "string" ? u.content : (u?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
+    })();
+    let foundSources: { title: string; url: string; snippet?: string }[] = [];
     const hasImage = turns.some((t) => Array.isArray(t.content) && t.content.some((p) => p.type === "image_url"));
+    if (!hasImage && model !== S2_MODEL && wantsWebSearch(askedNow)) {
+      foundSources = await searchWeb(askedNow).catch(() => []);
+      turns = withSearchContext(turns, askedNow, foundSources);
+    }
     let result;
     if (hasImage) {
       try {
@@ -1076,6 +1104,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     } else {
       result = await groqReply(model, turns, (partial) => showReal(stripCommands(partial)));
     }
+    if (foundSources.length) result = { ...result, sources: foundSources };
     const lastUser = [...turns].reverse().find((t) => t.role === "user");
     const asked = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
     const made = crossBot ? [] : await runBotCommands(uid, result.text, asked);

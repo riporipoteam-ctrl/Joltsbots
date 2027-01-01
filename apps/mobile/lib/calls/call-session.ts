@@ -449,7 +449,8 @@ async function listen(caption = ""): Promise<void> {
 
 /** Opens one microphone session, unless one is already running or the call is muted. */
 async function openMic(): Promise<void> {
-  if (state?.phase !== "listening" || !micShut() || state.muted) return;
+  const phase = state?.phase;
+  if ((phase !== "listening" && phase !== "speaking") || !micShut() || state.muted) return;
   // A code is typed on screen: the call must not hear or transcribe it. Until the thread's
   // first snapshot arrives, the call cannot tell, so it waits for that too.
   if (!thread || pendingCallSecretAsk(thread)) {
@@ -553,7 +554,15 @@ async function handleTranscript(raw: string): Promise<void> {
   if (mic.kind === "open") mic = CLOSED;
   failures = 0;
   const text = raw.trim();
-  if (botOwnsTurn()) {
+  const bargeIn = !liveMode && state.phase === "speaking" && Boolean(text) && !spokenMemory.isEcho(text);
+  if (bargeIn) {
+    // The caller spoke over the bot: cut the speech at once and take this as the next turn.
+    ++speechSeq;
+    streamRunId = null;
+    clearEchoGuard();
+    deps.stopSpeaking();
+    mic = CLOSED;
+  } else if (botOwnsTurn()) {
     pendingTranscript = text;
     return;
   }
@@ -872,6 +881,8 @@ function speakAndListen(text: string, { queue = false, continues = false } = {})
   // Only a finished clip can outlive the start of playback.
   if (!autoLanguage || !(mic.kind === "open" && mic.transcribing)) closeMic();
   set({ phase: "speaking", heard: "" });
+  // ChatGPT-Live style barge-in: keep listening while the bot speaks, so speaking over it cuts it off.
+  if (!liveMode) void openMic();
   void deps
     .speak(botId, text, queue)
     .catch((error: unknown) => {
@@ -907,6 +918,7 @@ function speakAndListen(text: string, { queue = false, continues = false } = {})
 
 /** The reply has been said: listen, after the echo guard where the microphone stayed shut. */
 function endTurn(): void {
+  if (state?.phase === "speaking") closeMic();
   if (ending.hangsUpAfterReply()) {
     void listen();
     return;

@@ -78,7 +78,7 @@ const outputCap = (model: string) => (model.startsWith("qwen/") ? QWEN_OUT : MAX
 /** Sampling settings for the default Qwen model; other models keep Groq's defaults. */
 function settingsFor(model: string): Record<string, unknown> {
   if (isGemini(model)) return { max_tokens: 4096 };
-  if (model === WEB_MODEL) return { max_completion_tokens: MAX_OUT, tools: [{ type: "browser_search" }] };
+  if (model === WEB_MODEL) return { max_completion_tokens: MAX_OUT };
   if (model === VISION_MODEL) return { max_completion_tokens: QWEN_OUT };
   if (model.startsWith("qwen/")) {
     return { temperature: 0.6, max_completion_tokens: QWEN_OUT, top_p: 0.95, reasoning_effort: "default" };

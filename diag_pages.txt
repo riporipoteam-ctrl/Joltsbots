@@ -1,0 +1,616 @@
+=== apps/mobile/lib/jolts/server.ts (1981 lines) ===
+318:   const files = (message.files ?? []).filter((f) => f?.id).map((f) => ({ kind: "file", artifactId: f.id, mimeType: f.mimeType, name: f.name, size: Math.max(0, Math.floor(f.size || 0)) }));
+462: You can build websites, apps, games and other code. For a website or web app, put the whole thing in ONE \`\`\`html code block (inline CSS and JS, CDN scripts allowed); the app saves it as a file the user can open and preview. For other projects, give each fil
+465: - Motion: animate everything smoothly. Page-load reveal, scroll-reveal with IntersectionObserver, parallax layers, hover micro-interactions, animated gradient/mesh backgrounds, cursor glow. Load GSAP + ScrollTrigger and Lenis smooth scroll from CDN for pro-lev
+468: - Finish: the single HTML file must be complete and self-contained, no TODOs or '...' shortcuts. If you run out of room, continue the same code block in your next part and never restart the file.
+530:     if (Boolean(g.archivedAt) !== archived) continue;
+574: async function sendToGroup(uid: string, input: { groupId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+579:   const files = await readFiles(uid, input.artifactIds ?? []);
+632:     if (m.role !== "assistant") continue;
+642: const FOLLOW_UP = /\b(it|that|this|them|those|website|site|page|file|code|game|app|better|improve|upgrade|fix|change|edit|update|redesign|tweak|add|remove|make|more)\b/i;
+658:     if (!content) continue;
+674: async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+678:   const files = await readFiles(uid, input.artifactIds ?? []);
+809:       if (!hit || !message) continue;
+879:     if (files.length >= 4 || !body || body.trim().length < 80) continue;
+881:     const named = (before ?? "").match(/([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i)?.[1];
+882:     const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+883:     if (!isHtml && !named) continue;
+885:     const name = named ?? (n === 1 ? "website.html" : `website-${n}.html`);
+886:     const mimeType = isHtml ? "text/html" : /\.json$/i.test(name) ? "application/json" : "text/plain";
+889:       if (data.length > MAX_FILE_B64) continue;
+908:         /([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i,
+910:       const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+911:       return isHtml || named ? "\n" : whole;
+940:       if (!name || taken.has(name.toLowerCase())) continue;
+959: async function createArtifact(uid: string, input: Input) {
+972:   return toArtifact(created.key as string, file);
+975: function toArtifact(id: string, file: StoredFile) {
+1018:     else if (TEXTY.test(f.mimeType) || /\.(txt|md|csv|json|js|ts|py|html|css|xml|ya?ml|log)$/i.test(f.name)) {
+1382:     if (chat.botId !== botId) continue;
+1635:       // Everything is in the first page; nothing older to load.
+1642:     case "artifacts/create":
+1643:       return createArtifact(uid, input);
+1644:     case "artifacts/get": {
+1645:       const id = s(input.artifactId) ?? "-";
+1648:       return { ...toArtifact(id, file), contentBase64: file.data };
+1650:     case "artifacts/list":
+1651:     case "artifacts/listSpace": {
+1658:         .map(([id, f]) => ({ ...toArtifact(id, f), versionCount: 1 }));
+1659:       return proc === "artifacts/list" ? rows.map(({ versionCount: _v, ...r }) => r) : { items: rows, nextCursor: null };
+1661:     case "artifacts/remove": {
+1662:       await remove(dbRef("users", uid, "files", s(input.artifactId) ?? "-"));
+=== apps/mobile/lib/jolts/groq.ts (398 lines) ===
+57:  * against it, so a big cap makes every request fail (413). Long answers continue in more parts.
+129:       if (typeof url !== "string" || !/^https?:\/\//.test(url) || seen.has(url) || out.length >= 8) continue;
+219: const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.";
+245:       // keep what was already written and ask the model to continue in another part.
+256:       turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
+257:       continue;
+263:     // Continue when the output cap was hit, or the stream ended inside an unfinished code block.
+267:     turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
+288:         continue;
+301:             continue;
+325:         continue;
+388:     if (i < 0) continue;
+=== app routes ===
+apps/mobile/app/(settings)/_layout.tsx
+apps/mobile/app/(settings)/account.tsx
+apps/mobile/app/(settings)/admin.tsx
+apps/mobile/app/(settings)/agent-import.tsx
+apps/mobile/app/(settings)/ai-data-sharing.tsx
+apps/mobile/app/(settings)/app-icon.tsx
+apps/mobile/app/(settings)/approval-rule-add.tsx
+apps/mobile/app/(settings)/approvals.tsx
+apps/mobile/app/(settings)/archived-bots.tsx
+apps/mobile/app/(settings)/billing.tsx
+apps/mobile/app/(settings)/bot-template.tsx
+apps/mobile/app/(settings)/bot-templates/share.tsx
+apps/mobile/app/(settings)/bot-templates.tsx
+apps/mobile/app/(settings)/change-password.tsx
+apps/mobile/app/(settings)/computers.tsx
+apps/mobile/app/(settings)/feedback/index.tsx
+apps/mobile/app/(settings)/general.tsx
+apps/mobile/app/(settings)/integration-setup.tsx
+apps/mobile/app/(settings)/integrations.tsx
+apps/mobile/app/(settings)/labs.tsx
+apps/mobile/app/(settings)/language.tsx
+apps/mobile/app/(settings)/mcp-server.tsx
+apps/mobile/app/(settings)/memory-note.tsx
+apps/mobile/app/(settings)/memory.tsx
+apps/mobile/app/(settings)/messaging.tsx
+apps/mobile/app/(settings)/model-connection.tsx
+apps/mobile/app/(settings)/model-picker.tsx
+apps/mobile/app/(settings)/model-settings.tsx
+apps/mobile/app/(settings)/models.tsx
+apps/mobile/app/(settings)/notifications.tsx
+apps/mobile/app/(settings)/organization/activity.tsx
+apps/mobile/app/(settings)/organization/index.tsx
+apps/mobile/app/(settings)/organization/integrations.tsx
+apps/mobile/app/(settings)/organization/members.tsx
+apps/mobile/app/(settings)/organization/models.tsx
+apps/mobile/app/(settings)/plans.tsx
+apps/mobile/app/(settings)/plugin.tsx
+apps/mobile/app/(settings)/profile.tsx
+apps/mobile/app/(settings)/signup-survey.tsx
+apps/mobile/app/(settings)/skill.tsx
+apps/mobile/app/(settings)/skills.tsx
+apps/mobile/app/(settings)/space.tsx
+apps/mobile/app/(settings)/spaces.tsx
+apps/mobile/app/(settings)/spending-limit.tsx
+apps/mobile/app/(settings)/team-conversation.tsx
+apps/mobile/app/(settings)/this-phone.tsx
+apps/mobile/app/(settings)/tool-source.tsx
+apps/mobile/app/(settings)/vault.tsx
+apps/mobile/app/(settings)/voice.tsx
+apps/mobile/app/(settings)/wallet.tsx
+apps/mobile/app/+native-intent.tsx
+apps/mobile/app/_layout.tsx
+apps/mobile/app/artifact.tsx
+apps/mobile/app/artifacts.tsx
+apps/mobile/app/bot-model.tsx
+apps/mobile/app/bot-profile.tsx
+apps/mobile/app/bot-settings.tsx
+apps/mobile/app/calendar/index.tsx
+apps/mobile/app/chat-model.tsx
+apps/mobile/app/collections/index.tsx
+apps/mobile/app/computer.tsx
+apps/mobile/app/dashboard/index.tsx
+apps/mobile/app/group-settings.tsx
+apps/mobile/app/group-thread.tsx
+apps/mobile/app/image.tsx
+apps/mobile/app/index.tsx
+apps/mobile/app/invite.tsx
+apps/mobile/app/mail/index.tsx
+apps/mobile/app/meeting-calendar.tsx
+apps/mobile/app/meeting-transcript.tsx
+apps/mobile/app/meetings.tsx
+apps/mobile/app/new-bot.tsx
+apps/mobile/app/new-group.tsx
+apps/mobile/app/new-organization.tsx
+apps/mobile/app/new-section.tsx
+apps/mobile/app/new-space.tsx
+apps/mobile/app/page-review.tsx
+apps/mobile/app/page-share.tsx
+apps/mobile/app/page.tsx
+apps/mobile/app/pages.tsx
+apps/mobile/app/pair.tsx
+apps/mobile/app/paywall.tsx
+apps/mobile/app/peer-chat.tsx
+apps/mobile/app/routine-runs.tsx
+apps/mobile/app/routine.tsx
+apps/mobile/app/routines.tsx
+apps/mobile/app/search.tsx
+apps/mobile/app/server.tsx
+apps/mobile/app/share.tsx
+apps/mobile/app/shared-pages.tsx
+apps/mobile/app/sign-in.tsx
+apps/mobile/app/space-members.tsx
+apps/mobile/app/thread.tsx
+=== apps/mobile/lib/pages/pages.ts ===
+import type { PageDetail, PageImages, PageState } from "@rakazo/contracts";
+import type { PageSelection, PageShown } from "@rakazo/core";
+import { isServerUnreachable, pageViewerDocument } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import { rpc } from "../api/api";
+import { registerSessionDiskCache } from "../api/session";
+import { getActiveUiLocale } from "../i18n/i18n";
+import { loadPageRuntime } from "./page-runtime";
+
+/** Pages draw at desktop width and shrink into the card, so a preview reads like the page. */
+const PAGE_PREVIEW_SCALE = 0.6;
+const PAGE_PREVIEW_ASPECT = 630 / 1200;
+
+/** The card's live preview: the page laid out at `frame` size, scaled from its top-left corner. */
+export function pagePreviewLayout(cardWidth: number) {
+  const height = cardWidth * PAGE_PREVIEW_ASPECT;
+  return {
+    height,
+    frameWidth: cardWidth / PAGE_PREVIEW_SCALE,
+    frameHeight: height / PAGE_PREVIEW_SCALE,
+    scale: PAGE_PREVIEW_SCALE,
+  };
+}
+
+type PageCardState =
+  | { status: "loading"; title: string }
+  | { status: "failed"; title: string }
+  | { status: "deleted"; title: string }
+  | { status: "ready"; title: string; detail: PageDetail };
+
+/** What a page block in the chat shows: the page's current title; the card opens the latest. */
+export function pageCardState(
+  block: { version: number; title: string },
+  detail: PageDetail | null | "failed" | "deleted",
+): PageCardState {
+  if (detail === "failed" || detail === "deleted") return { status: detail, title: block.title };
+  if (!detail) return { status: "loading", title: block.title };
+  return {
+    status: "ready",
+    title: detail.title,
+    detail,
+  };
+}
+
+/** Why a page could not be read: it is gone, the server is out of reach, or anything else. */
+export function pageLoadProblem(error: unknown): "gone" | "offline" | "failed" {
+  if (pageReadFailure(error) === "deleted") return "gone";
+  return isServerUnreachable(error) ? "offline" : "failed";
+}
+
+/** A card whose page is gone stays calm and opens nothing; any other failure may pass. */
+export function pageReadFailure(error: unknown): "deleted" | "failed" {
+  return (error as { code?: unknown } | null)?.code === "NOT_FOUND" ? "deleted" : "failed";
+}
+
+/** How long after a tap on a page it may still copy or open a link, as a browser's activation. */
+const PAGE_ACTION_WINDOW_MS = 1_000;
+/** Points a finger may drift and still tap; further is a scroll or a drag. */
+const PAGE_TAP_SLOP = 10;
+
+type PageTouch = { pageX: number; pageY: number };
+
+/**
+ * Where a touch on a page started, while it can still end as a tap: past the slop it is a scroll
+ * or a drag, which a browser never counts as the person acting either.
+ */
+export function pageTapStart(start: PageTouch | null, touch: PageTouch): PageTouch | null {
+  if (!start) return null;
+  const moved = Math.hypot(touch.pageX - start.pageX, touch.pageY - start.pageY);
+  return moved <= PAGE_TAP_SLOP ? start : null;
+}
+
+/** A page acts for the person only right after they tapped it, never on load or on its own. */
+export function pageActionAllowed(tappedAt: number | null, now: number): boolean {
+  return tappedAt !== null && now >= tappedAt && now - tappedAt <= PAGE_ACTION_WINDOW_MS;
+}
+
+/** The chat a page was made in, where its reply buttons write; null once that chat is gone. */
+export function pageChat(page: Pick<PageDetail, "botId" | "groupId">) {
+  if (page.groupId) return { pathname: "/group-thread", key: "groupId", threadKey: page.groupId };
+  if (page.botId) return { pathname: "/thread", key: "botId", threadKey: page.botId };
+  return null;
+}
+
+type PageReply = { text: string; page: { id: string; title: string } };
+let pendingReply: (PageReply & { threadKey: string }) | null = null;
+
+/** A reply tapped on a full-screen page waits for its chat's composer; the user still sends it. */
+export function offerPageReply(threadKey: string, reply: PageReply) {
+  pendingReply = { threadKey, ...reply };
+}
+
+/** The reply waiting for this chat, with the page it is about, taken once. */
+export function takePageReply(threadKey: string | undefined): PageReply | null {
+  if (!threadKey || pendingReply?.threadKey !== threadKey) return null;
+  const { text, page } = pendingReply;
+  pendingReply = null;
+  return { text, page };
+}
+
+// Keep selected page content out of the navigation URL.
+let pendingComment: { pageId: string; version: number; selection: PageSelection } | undefined;
+export function offerPageComment(pageId: string, version: number, selection: PageSelection) {
+  pendingComment = { pageId, version, selection };
+}
+export function takePageComment(pageId: string) {
+  if (pendingComment?.pageId !== pageId) return;
+  const comment = pendingComment;
+  pendingComment = undefined;
+  return comment;
+}
+
+/** A message a page's kit posted through the WebView; anything unreadable is null. */
+export function pageMessage(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return null;
+  }
+}
+
+const pageReads = new Map<string, { read: Promise<PageDetail>; at: number }>();
+// Another account or server never sees this one's pages.
+registerSessionDiskCache(() => pageReads.clear());
+
+// Module-level beside the read cache it governs: cards in any thread and the page screen share it.
+let lastOnScreen = 0;
+const onScreenListeners = new Set<() => void>();
+
+/** When a chat last came back on screen; a page read before then is read again once. */
+export const chatOnScreen = {
+  get: () => lastOnScreen,
+  subscribe(listener: () => void) {
+    onScreenListeners.add(listener);
+    return () => onScreenListeners.delete(listener);
+  },
+  mark() {
+    lastOnScreen = Date.now();
+    for (const listener of onScreenListeners) listener();
+  },
+};
+
+/** The latest version: one read per page until a newer version is known or the chat refocuses. */
+export function getLatestPage(
+  pageId: string,
+  options: { refresh?: boolean; atLeastVersion?: number; since?: number; link?: boolean } = {},
+): Promise<PageDetail> {
+  const cached = options.refresh ? undefined : pageReads.get(pageId);
+  if (cached && cached.at >= (options.since ?? lastOnScreen)) {
+    const wanted = options.atLeastVersion ?? 0;
+    return cached.read.then((page) => {
+      if (page.currentVersion >= wanted) return page;
+      // Another card may already have started the newer read while we waited.
+      return getLatestPage(pageId, { ...options, refresh: pageReads.get(pageId) === cached });
+    });
+  }
+  const read = rpc("pages/get", options.link ? { pageId, link: true } : { pageId });
+  const entry = { read, at: Date.now() };
+  pageReads.set(pageId, entry);
+  read.catch(() => {
+    if (pageReads.get(pageId) === entry) pageReads.delete(pageId);
+  });
+  return read;
+}
+
+export function renamePage(pageId: string, title: string) {
+  return rpc("pages/rename", { pageId, title }).finally(() => pageReads.delete(pageId));
+}
+
+export function removePage(pageId: string) {
+  return rpc("pages/remove", { pageId })
+    .catch((error: unknown) => {
+      // NOT_FOUND: another device deleted it first, which is the outcome asked for.
+      if (pageReadFailure(error) === "deleted") return { ok: true as const };
+      throw error;
+    })
+    .finally(() => pageReads.delete(pageId));
+}
+
+const PAGE_IMAGE_READS_MAX = 96;
+const pageImageReads = new Map<string, Promise<string | undefined>>();
+registerSessionDiskCache(() => pageImageReads.clear());
+
+function readPageImage(pageId: string, version: number, imageId: string) {
+  const cached = pageImageReads.get(imageId);
+  if (cached) return cached;
+  const read = bestEffort(
+    "read a page picture",
+    rpc("pageReviews/image", { pageId, version, imageId }).then((image) => image.src),
+  );
+  pageImageReads.set(imageId, read);
+  if (pageImageReads.size > PAGE_IMAGE_READS_MAX)
+    pageImageReads.delete(pageImageReads.keys().next().value!);
+  void read.then((src) => {
+    if (src === undefined && pageImageReads.get(imageId) === read) pageImageReads.delete(imageId);
+  });
+  return read;
+}
+
+async function readPageImages(pageId: string, version: number, images: PageImages) {
+  const read = await Promise.all(
+    Object.entries(images ?? {}).map(
+      async ([name, imageId]) => [name, await readPageImage(pageId, version, imageId)] as const,
+    ),
+  );
+  return Object.fromEntries(read.filter((entry): entry is [string, string] => Boolean(entry[1])));
+}
+
+export async function pageDocument(
+  apiBase: string,
+  page: PageShown & { pageId: string },
+  theme: "light" | "dark",
+  errorTitle: string,
+  options: {
+    reply?: boolean;
+    ask?: boolean;
+    runRoutine?: boolean;
+    /** The screen answers the page's live source reads. */
+    live?: boolean;
+    /** The screen reads and changes the page's lists. */
+    lists?: boolean;
+    review?: boolean;
+    commentLabel?: string;
+    reviewAnchor?: string;
+    reviewAnchorOccurrence?: number;
+    state?: PageState;
+  } = {},
+): Promise<string> {
+  const [runtime, images] = await Promise.all([
+    loadPageRuntime(apiBase),
+    readPageImages(page.pageId, page.version, page.images),
+  ]);
+  return pageViewerDocument({
+    runtime,
+    code: page.code,
+    images,
+    theme,
+    errorTitle,
+    touch: true,
+    lang: getActiveUiLocale(),
+    ...options,
+  });
+}
+
+=== apps/mobile/lib/pages/page-source.ts ===
+import { pageSourceErrorOf } from "@rakazo/contracts";
+import { createPageSourceFollower, followStream } from "@rakazo/core";
+import { errorCode } from "@rakazo/core/user-error";
+import { captureApiRequestContext, rpc } from "../api/api";
+import { pageSourceTicks } from "../api/api-live";
+import {
+  currentForeground,
+  isForegroundState,
+  subscribeAppState,
+} from "../platform/app-foreground";
+
+/**
+ * One live reading of a page's source, as the person using this app. The page names only the
+ * source; the server finds the tool in the saved page and runs it with this person's own apps.
+ * Failures are reduced to a code, and nothing is kept: the next read asks again.
+ */
+export async function readPageSource(
+  page: { id: string; version: number; viewerSpaceId?: string },
+  sourceId: string,
+  signal: AbortSignal,
+): Promise<{ value: unknown; asOf: string } | { error: string }> {
+  try {
+    return await rpc(
+      "pages/readSource",
+      { pageId: page.id, version: page.version, sourceId },
+      {
+        signal,
+        requestContext: page.viewerSpaceId
+          ? await captureApiRequestContext(page.viewerSpaceId)
+          : undefined,
+      },
+    );
+  } catch (error) {
+    return { error: pageSourceErrorOf(errorCode(error)) };
+  }
+}
+
+type Reading = Awaited<ReturnType<typeof readPageSource>>;
+
+/** How the app's foreground state reaches the reader; the app's own by default. */
+type Foreground = {
+  now: () => boolean;
+  watch: (listener: (foreground: boolean) => void) => () => void;
+};
+
+const appForeground: Foreground = {
+  now: currentForeground,
+  watch: (listener) => subscribeAppState((state) => listener(isForegroundState(state))),
+};
+
+/**
+ * The live-source reader of one open page screen, for as long as `signal` is not aborted. The
+ * page's reads go through `readPageSource`; given `push`, the source is also followed on the
+ * server's stream, and each signal the app acts on reads again and passes the reading to the
+ * page. The stream is open only while the app is in the foreground. Nothing here schedules a read.
+ */
+export function createPageSourceReader(
+  page: { id: string; version: number; viewerSpaceId?: string },
+  signal: AbortSignal,
+  options: {
+    ticks?: typeof pageSourceTicks;
+    foreground?: Foreground;
+  } = {},
+) {
+  const ticks = options.ticks ?? pageSourceTicks;
+  const foreground = options.foreground ?? appForeground;
+  const follower = createPageSourceFollower({
+    read: (id) => readPageSource(page, id, signal),
+    follow: (id, onFrame, onEnded) => {
+      let stop: (() => void) | undefined;
+      let unwatch = () => {};
+      const ended = () => {
+        unwatch();
+        onEnded();
+      };
+      const open = () =>
+        followStream((opened) => Promise.resolve(ticks(page, id, opened)), onFrame, ended);
+      if (foreground.now()) stop = open();
+      unwatch = foreground.watch((visible) => {
+        if (!visible) {
+          stop?.();
+          stop = undefined;
+        } else stop ??= open();
+      });
+      return () => {
+        unwatch();
+        stop?.();
+      };
+    },
+    current: () => !signal.aborted,
+    hidden: () => !foreground.now(),
+  });
+  signal.addEventListener("abort", follower.stop, { once: true });
+  return (id: string, push?: (reading: Reading) => void) => follower.read(id, push);
+}
+
+=== apps/mobile/lib/pages/page-state.ts ===
+import type { PageStateSave } from "@rakazo/chat-ui/page-state";
+import { pageStateRetryable, usePageStateQueue, withSavedValues } from "@rakazo/chat-ui/page-state";
+import type { PageState } from "@rakazo/contracts";
+import type { QueryKey } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useAppForeground } from "../platform/app-foreground";
+import { queryClient, useSave } from "../query/query";
+import type { SettingsTarget } from "../query/settings-target";
+
+export function usePageStateSaver(
+  pageId: string,
+  /** `read` is the page read kept showing what was saved. */
+  options: { target?: SettingsTarget; read?: QueryKey } = {},
+) {
+  const queue = usePageStateQueue(pageId, (save) => saver.run(save));
+  const saver = useSave({
+    target: options.target,
+    save: (input: PageStateSave, send) => send("pageReviews/saveState", input),
+    onSaved: (_, input) => {
+      const { read } = options;
+      if (read) {
+        queryClient.setQueryData<{ readerState?: PageState }>(read, (cached) =>
+          withSavedValues(cached, input.values),
+        );
+      }
+      queue.saved();
+    },
+    onFailed: (error, input) => queue.failed(input, error),
+  });
+  const foreground = useAppForeground();
+  const wasForeground = useRef(foreground);
+  const { retry } = queue;
+  useEffect(() => {
+    if (foreground && !wasForeground.current) retry();
+    wasForeground.current = foreground;
+  }, [foreground, retry]);
+  return {
+    save: queue.save,
+    failed:
+      saver.error !== null &&
+      !saver.pending &&
+      saver.input?.pageId === pageId &&
+      pageStateRetryable(saver.error),
+  };
+}
+
+=== apps/mobile/lib/pages/page-runtime.ts ===
+import { PAGE_RUNTIME_PATH } from "@rakazo/core";
+import { fetchServer } from "../api/server-headers";
+
+type Runtime = { text: string; etag: string | null };
+
+const runtimes = new Map<string, Runtime>();
+const pending = new Map<string, Promise<string>>();
+
+/**
+ * The page runtime from the user's own server; the page document inlines it because the viewer's
+ * policy loads nothing. Each use asks the server again with the last copy's tag, as its
+ * `no-cache` asks, so a page never runs on a kit older than the server that checked it. Uses
+ * that overlap share one request, and a failed request is retried next time.
+ */
+export function loadPageRuntime(apiBase: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const url = new URL(PAGE_RUNTIME_PATH, apiBase).href;
+  let runtime = pending.get(url);
+  if (!runtime) {
+    const cached = runtimes.get(url);
+    runtime = fetchServer(
+      url,
+      cached?.etag ? { headers: { "if-none-match": cached.etag } } : {},
+      apiBase,
+      fetcher,
+    )
+      .then(async (response) => {
+        if (response.status === 304 && cached) return cached.text;
+        if (!response.ok) throw new Error(`Page runtime returned ${response.status}`);
+        const text = await response.text();
+        runtimes.set(url, { text, etag: response.headers.get("etag") });
+        return text;
+      })
+      .finally(() => pending.delete(url));
+    pending.set(url, runtime);
+  }
+  return runtime;
+}
+
+=== apps/mobile/lib/pages/page-ask.ts ===
+import type { AiDataUse, PageDetail } from "@rakazo/contracts";
+import { ensureAiDataConsent } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import { allowPromptedAiConsent, rpc } from "../api/api";
+import { askPage } from "../api/api-live";
+import { promptAiConsent } from "../settings/ai-consent";
+
+const ASK_USES: AiDataUse[] = ["model", "memory"];
+
+/**
+ * A page's question to its bot, answered with the text of the bot's reply; null when there is
+ * none. The question is a message in the chat, so its AI data sharing is confirmed first.
+ */
+export async function askPageBot(
+  page: Pick<PageDetail, "id" | "botId" | "groupId">,
+  text: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const chat = page.groupId ? { groupId: page.groupId } : page.botId ? { botId: page.botId } : null;
+  if (!chat || signal.aborted) return null;
+  const answer = await bestEffort(
+    "page ask",
+    (async () => {
+      await ensureAiDataConsent({
+        uses: ASK_USES,
+        status: () => rpc("aiConsent/status", { ...chat, uses: ASK_USES }, { signal }),
+        prompt: (recipient) => {
+          signal.throwIfAborted();
+          return promptAiConsent(recipient);
+        },
+        allow: (input) => allowPromptedAiConsent(input),
+      });
+      if (signal.aborted) return null;
+      return askPage(page.id, text, signal);
+    })(),
+  );
+  return answer ?? null;
+}

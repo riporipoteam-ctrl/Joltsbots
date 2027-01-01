@@ -1,0 +1,816 @@
+=== apps/mobile/lib/jolts/server.ts lines 395-475 / 1981 ===
+395:   if (type === "thread.message.created" || type === "run.completed" || type === "thread.cleared") emitRoster(true);
+396:   return event;
+397: }
+398: 
+399: /** Tells the inbox to read the chat list again (the original app's roster signal). */
+400: function emitRoster(chatOnly = false) {
+401:   const seq = nextSeq();
+402:   const event: FeedEvent = { seq, type: "roster", chatOnly, cursor: String(seq) };
+403:   const feed = feedFor(ROSTER);
+404:   feed.events.push(event);
+405:   if (feed.events.length > 50) feed.events.splice(0, feed.events.length - 50);
+406:   for (const listener of feed.listeners) listener(event);
+407: }
+408: 
+409: function eventStream(url: string, threadId: string | null, cursor: number, signal?: AbortSignal | null): Response {
+410:   const queue: Uint8Array[] = [];
+411:   let wake: (() => void) | null = null;
+412:   let closed = false;
+413:   const push = (text: string) => {
+414:     queue.push(encoder.encode(text));
+415:     wake?.();
+416:   };
+417:   const feed = threadId ? feedFor(threadId) : null;
+418:   const listener = (event: FeedEvent) => push(`event: message\ndata: ${JSON.stringify({ json: event })}\n\n`);
+419:   if (feed) {
+420:     for (const event of feed.events) if (event.seq > cursor) listener(event);
+421:     feed.listeners.add(listener);
+422:   }
+423:   // Comment frames keep the app's idle timer from reconnecting a quiet chat.
+424:   const keepAlive = setInterval(() => push(": keep-alive\n\n"), 20_000);
+425:   const close = () => {
+426:     if (closed) return;
+427:     closed = true;
+428:     clearInterval(keepAlive);
+429:     feed?.listeners.delete(listener);
+430:     wake?.();
+431:   };
+432:   signal?.addEventListener("abort", close, { once: true });
+433:   return makeResponse(
+434:     url,
+435:     200,
+436:     {
+437:       next: async () => {
+438:         for (;;) {
+439:           if (queue.length) return queue.shift()!;
+440:           if (closed) return null;
+441:           await new Promise<void>((resolve) => {
+442:             wake = resolve;
+443:           });
+444:           wake = null;
+445:         }
+446:       },
+447:       cancel: close,
+448:     },
+449:     { "content-type": "text/event-stream" },
+450:   );
+451: }
+452: 
+453: // ---------------------------------------------------------------------------------------------
+454: // Sending: save the user's message, stream the bot's reply from Groq into the live feed, save it.
+455: 
+456: const BOT_TOOLS = `You can create new bots (jolts) for the user, but ONLY when the user's latest message explicitly asks you to make, create or add a new bot. Never for greetings, small talk, or when a bot with that name already exists. Then put this on its own line in your reply, filled in, and the app creates it:
+457: [[create_bot {"name":"<short name>","instructions":"<what the bot does and how it talks>","model":"S1"}]]
+458: Use "S2" only when the user asks for the stronger model. Create at most 3 bots per reply.
+459: You can talk to the user's other bots (including ones you created). When the user asks you to chat with, ask, or hand something to another bot, put this on its own line and the app sends it and shows that bot's answer:
+460: [[ask_bot {"name":"<bot name>","message":"<what to say to it>"}]]
+461: Never show these line formats to the user otherwise. Never write a line like "Name to Name:" or pretend another bot replied — only an [[ask_bot ...]] line makes another bot answer.
+462: You can build websites, apps, games and other code. For a website or web app, put the whole thing in ONE \`\`\`html code block (inline CSS and JS, CDN scripts allowed); the app saves it as a file the user can open and preview. For other projects, give each file its own code block with the file name on the line before it.
+463: When you build a website, web app or game, you are an award-winning creative developer and motion designer: every build must look like an Awwwards-level site and work on the first try. Follow this bar every time:
+464: - Art direction: choose a bold, specific style (strong font pairing from Google Fonts, a 5-colour palette in CSS variables, generous spacing, a big headline hero). No template look, no lorem ipsum, no empty placeholder boxes: write real, specific copy for what the user asked. Use real imagery (Unsplash/Picsum URLs) and inline SVG art.
+465: - Motion: animate everything smoothly. Page-load reveal, scroll-reveal with IntersectionObserver, parallax layers, hover micro-interactions, animated gradient/mesh backgrounds, cursor glow. Load GSAP + ScrollTrigger and Lenis smooth scroll from CDN for pro-level motion.
+466: - 3D: for 3D websites and games use Three.js from CDN (three@0.161.0) with real lighting, shadows, emissive/PBR materials, stars/particles, bloom post-processing, OrbitControls or keyboard/touch controls, and a requestAnimationFrame game loop. Games must actually be playable: start screen, score, win/lose, restart.
+467: - Craft: responsive on phone and desktop, 60fps (animate transform/opacity only), respect prefers-reduced-motion, no console errors, no broken CDN links.
+468: - Finish: the single HTML file must be complete and self-contained, no TODOs or '...' shortcuts. If you run out of room, continue the same code block in your next part and never restart the file.
+469: You can search the web (Jolts S1 has live web search), remember things the user tells you, and write and explain code.`;
+470: 
+471: function systemPrompt(bot: StoredBot): string {
+472:   const parts = [
+473:     `You are ${bot.name || "a jolts bot"}, an AI teammate in the jolts app. You run on ${modelLabel(modelIdOf(bot))}. Never say you are made by Groq, OpenAI, Alibaba or Qwen; you are a jolts model.`,
+474:     BOT_TOOLS,
+475:   ];
+=== apps/mobile/lib/jolts/server.ts lines 760-1000 / 1981 ===
+760:   const incomingSeq = nextSeq();
+761:   await set(incomingRef, { role: "assistant", botId: fromBotId, fromName, crossBot: true, text: message, createdAt: now, seq: incomingSeq });
+762:   await update(dbRef("chats", uid, otherChatId), { updatedAt: now });
+763:   emit(uid, targetId, otherChatId, "thread.message.created", {
+764:     messageId: incomingRef.key,
+765:     role: "bot",
+766:     seq: incomingSeq,
+767:     blocks: [{ kind: "text", text: message }],
+768:     botId: fromBotId,
+769:   });
+770:   const history = await readMessages(uid, otherChatId);
+771:   const past = history.filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo).slice(-30);
+772:   const turns: ChatTurn[] = [
+773:     {
+774:       role: "system",
+775:       content: `${systemPrompt(other)}\n\nYou are talking with another bot, ${fromName}, inside jolts — the user set this chat up or is watching it. Messages from ${fromName} show up as [${fromName}]: ... Stay fully in character as ${other.name || "yourself"}, answer ${fromName} directly and naturally like a real conversation, and never write lines for ${fromName}. Do not use create_bot or ask_bot here.`,
+776:     },
+777:     ...past.map(([, m]): ChatTurn => {
+778:       if (m.role === "assistant") {
+779:         if (m.botId && m.botId !== targetId) return { role: "user", content: `[${m.fromName ?? fromName}] ${m.text ?? ""}` };
+780:         return { role: "assistant", content: m.text ?? "" };
+781:       }
+782:       return { role: "user", content: m.text ?? "" };
+783:     }),
+784:   ];
+785:   await reply(uid, targetId, otherChatId, other, turns, `ask-${incomingSeq}`, undefined, undefined, true);
+786:   const after = await readMessages(uid, otherChatId);
+787:   let answer = "";
+788:   for (let i = after.length - 1; i >= 0; i--) {
+789:     const [, m] = after[i]!;
+790:     if (m.botId === targetId && (m.role === "assistant" || m.role === "error")) {
+791:       answer = m.text ?? "";
+792:       break;
+793:     }
+794:   }
+795:   return answer;
+796: }
+797: 
+798: /** Bots talking to bots: each ask_bot line sends the message to that bot and returns its answer. */
+799: async function runAskCommands(uid: string, fromBotId: string, fromName: string, text: string): Promise<string[]> {
+800:   const out: string[] = [];
+801:   const bots = Object.entries(await readBots(uid));
+802:   for (const match of text.matchAll(ASK)) {
+803:     if (out.length >= 2) break;
+804:     try {
+805:       const args = JSON.parse(match[1]!) as { name?: unknown; message?: unknown };
+806:       const name = typeof args.name === "string" ? args.name : "";
+807:       const message = typeof args.message === "string" ? args.message.slice(0, 4000) : "";
+808:       const hit = botByName(bots, name, fromBotId);
+809:       if (!hit || !message) continue;
+810:       const answer = await deliverToBot(uid, fromBotId, fromName, hit, message);
+811:       out.push(`📨 **To ${hit[1].name}:** ${message}\n\n**${hit[1].name}:** ${answer || "(no answer yet)"}`);
+812:     } catch {
+813:       // That bot could not answer right now; the reply goes on without it.
+814:     }
+815:   }
+816:   return out;
+817: }
+818: 
+819: /**
+820:  * Direct routing in code (not left to the model): "send a message to Jarvis ..." / "tell Jarvis ..."
+821:  * is delivered to that bot for real; without a message it asks what to say and remembers the
+822:  * target for the next message in this chat.
+823:  */
+824: const pendingAsk = new Map<string, string>();
+825: const DIRECT_TO =
+826:   /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:send(?:\s+a)?\s+(?:message|msg|text|note)?\s*(?:to)?|tell|message|ask|ping|write to|say to|talk to)\s+(?:the\s+)?@?([A-Za-z0-9 _.-]{1,40}?)(?:\s*(?:[:,-]|saying|to say|to tell|to ask|that|and say|and tell|and ask|if)\s*([\s\S]+))?\s*$/i;
+827: 
+828: async function noteInChat(uid: string, botId: string, chatId: string, text: string) {
+829:   const created = push(dbRef("messages", uid, chatId));
+830:   const seq = nextSeq();
+831:   const saved: StoredMessage = { role: "assistant", botId, text, createdAt: Date.now(), seq };
+832:   await set(created, saved);
+833:   await update(dbRef("chats", uid, chatId), { updatedAt: Date.now() });
+834:   await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": text.slice(0, 200) });
+835:   emit(uid, botId, chatId, "thread.message.created", { messageId: created.key, role: "bot", seq, blocks: [{ kind: "text", text }], botId });
+836:   emitRoster();
+837: }
+838: 
+839: async function sendBetweenBots(uid: string, botId: string, bot: StoredBot, hit: [string, StoredBot], chatId: string, message: string) {
+840:   const fromName = bot.name || "jolts";
+841:   const answer = await deliverToBot(uid, botId, fromName, hit, message).catch(() => "");
+842:   await noteInChat(uid, botId, chatId, `📨 **To ${hit[1].name}:** ${message}\n\n**${hit[1].name}:** ${answer || "…"}`);
+843: }
+844: 
+845: async function tryDirectBotMessage(uid: string, botId: string, bot: StoredBot, chatId: string, typed: string): Promise<boolean> {
+846:   if (!typed) return false;
+847:   const bots = Object.entries(await readBots(uid));
+848:   const pendingId = pendingAsk.get(chatId);
+849:   if (pendingId) {
+850:     pendingAsk.delete(chatId);
+851:     const hit = bots.find(([id]) => id === pendingId);
+852:     if (hit) {
+853:       void sendBetweenBots(uid, botId, bot, hit, chatId, typed).catch(() => undefined);
+854:       return true;
+855:     }
+856:   }
+857:   const m = DIRECT_TO.exec(typed);
+858:   if (!m) return false;
+859:   const namePart = (m[1] ?? "").trim();
+860:   if (/^(me|us|him|her|them|it|this|that|you|yourself|my|the user|everyone)$/i.test(namePart)) return false;
+861:   const hit = botByName(bots, namePart, botId);
+862:   if (!hit) return false;
+863:   const content = (m[2] ?? "").trim();
+864:   if (!content) {
+865:     pendingAsk.set(chatId, hit[0]);
+866:     await noteInChat(uid, botId, chatId, `What would you like me to say to **${hit[1].name}**?`);
+867:     return true;
+868:   }
+869:   void sendBetweenBots(uid, botId, bot, hit, chatId, content).catch(() => undefined);
+870:   return true;
+871: }
+872: 
+873: /** Websites and code the bot wrote become files the user can open and preview in the app. */
+874: async function saveCodeFiles(uid: string, botId: string, text: string): Promise<NonNullable<StoredMessage["files"]>> {
+875:   const files: NonNullable<StoredMessage["files"]> = [];
+876:   const blocks = [...text.matchAll(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g)];
+877:   let n = 0;
+878:   for (const [, before, langRaw, body] of blocks) {
+879:     if (files.length >= 4 || !body || body.trim().length < 80) continue;
+880:     const lang = (langRaw ?? "").toLowerCase();
+881:     const named = (before ?? "").match(/([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i)?.[1];
+882:     const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+883:     if (!isHtml && !named) continue;
+884:     n++;
+885:     const name = named ?? (n === 1 ? "website.html" : `website-${n}.html`);
+886:     const mimeType = isHtml ? "text/html" : /\.json$/i.test(name) ? "application/json" : "text/plain";
+887:     try {
+888:       const data = toBase64(body);
+889:       if (data.length > MAX_FILE_B64) continue;
+890:       const created = push(dbRef("users", uid, "files"));
+891:       const file: StoredFile = { name, mimeType, data, size: Math.floor((data.length * 3) / 4), createdAt: Date.now(), botId, byBot: true };
+892:       await set(created, file);
+893:       files.push({ id: created.key as string, name, mimeType, size: file.size });
+894:     } catch {
+895:       // Not saved; the code is still in the message.
+896:     }
+897:   }
+898:   return files;
+899: }
+900: 
+901: /** Removes code blocks that were saved as files from the chat text, so the reply is prose + the file card. */
+902: function withoutSavedCode(text: string): string {
+903:   return text
+904:     .replace(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g, (whole, before: string, langRaw: string, body: string) => {
+905:       if (!body || body.trim().length < 80) return whole;
+906:       const lang = (langRaw ?? "").toLowerCase();
+907:       const named = (before ?? "").match(
+908:         /([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i,
+909:       )?.[1];
+910:       const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
+911:       return isHtml || named ? "\n" : whole;
+912:     })
+913:     .replace(/\n{3,}/g, "\n\n")
+914:     .trim();
+915: }
+916: 
+917: function toBase64(text: string): string {
+918:   const bytes = new TextEncoder().encode(text);
+919:   const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+920:   let out = "";
+921:   for (let i = 0; i < bytes.length; i += 3) {
+922:     const a = bytes[i]!, b = bytes[i + 1], c = bytes[i + 2];
+923:     out += abc[a >> 2]! + abc[((a & 3) << 4) | ((b ?? 0) >> 4)]!;
+924:     out += b === undefined ? "=" : abc[((b & 15) << 2) | ((c ?? 0) >> 6)]!;
+925:     out += c === undefined ? "=" : abc[c & 63]!;
+926:   }
+927:   return out;
+928: }
+929: 
+930: /** Bots creating bots: each create_bot line in a reply becomes a real bot, through the same path as New Bot. */
+931: async function runBotCommands(uid: string, text: string, asked: string): Promise<string[]> {
+932:   const made: string[] = [];
+933:   if (!ASKS_FOR_BOT.test(asked)) return made;
+934:   const taken = new Set(Object.values(await readBots(uid)).map((b) => (b.name ?? "").trim().toLowerCase()));
+935:   for (const match of text.matchAll(COMMAND)) {
+936:     if (made.length >= 3) break;
+937:     try {
+938:       const args = JSON.parse(match[1]!) as { name?: unknown; instructions?: unknown; model?: unknown };
+939:       const name = typeof args.name === "string" ? args.name.trim().slice(0, 40) : "";
+940:       if (!name || taken.has(name.toLowerCase())) continue;
+941:       taken.add(name.toLowerCase());
+942:       const bot = await createBot(uid, {
+943:         name,
+944:         instructions: typeof args.instructions === "string" ? args.instructions.slice(0, 4000) : "",
+945:       });
+946:       if (String(args.model).toUpperCase() === "S2") await update(dbRef("jolts", uid, bot.id), { model: S2_MODEL, "rk/s2": true });
+947:       made.push(name);
+948:     } catch {
+949:       // A malformed line is skipped.
+950:     }
+951:   }
+952:   return made;
+953: }
+954: 
+955: // Attachments: files are kept with the user's data (Realtime Database, no paid storage needed).
+956: type StoredFile = { name: string; mimeType: string; data: string; size: number; createdAt: number; botId?: string; byBot?: boolean };
+957: const MAX_FILE_B64 = 1_400_000; // about 1 MB
+958: 
+959: async function createArtifact(uid: string, input: Input) {
+960:   const data = s(input.contentBase64) ?? "";
+961:   if (data.length > MAX_FILE_B64) throw new RpcFailure(400, "That file is too big. jolts takes files up to about 1 MB.", "BAD_REQUEST");
+962:   const created = push(dbRef("users", uid, "files"));
+963:   const file: StoredFile = {
+964:     name: s(input.name) ?? "file",
+965:     mimeType: s(input.mimeType) ?? "application/octet-stream",
+966:     data,
+967:     size: Math.floor((data.length * 3) / 4),
+968:     createdAt: Date.now(),
+969:     ...(s(input.botId) ? { botId: s(input.botId) } : {}),
+970:   };
+971:   await set(created, file);
+972:   return toArtifact(created.key as string, file);
+973: }
+974: 
+975: function toArtifact(id: string, file: StoredFile) {
+976:   return {
+977:     id,
+978:     botId: file.botId ?? null,
+979:     groupId: null,
+980:     runId: null,
+981:     name: file.name,
+982:     description: null,
+983:     mimeType: file.mimeType,
+984:     size: file.size,
+985:     version: 1,
+986:     createdAt: iso(file.createdAt),
+987:   };
+988: }
+989: 
+990: async function readFiles(uid: string, ids: string[]): Promise<(StoredFile & { id: string })[]> {
+991:   const out: (StoredFile & { id: string })[] = [];
+992:   for (const id of ids.slice(0, 6)) {
+993:     const file = (await get(dbRef("users", uid, "files", id)).catch(() => null))?.val() as StoredFile | null;
+994:     if (file?.data) out.push({ ...file, id });
+995:   }
+996:   return out;
+997: }
+998: 
+999: function decodeText(b64: string): string {
+1000:   try {
+=== apps/mobile/lib/jolts/server.ts lines 1560-1700 / 1981 ===
+1560:       return listBots(uid);
+1561:     case "bots/listArchived":
+1562:       return listBots(uid, true);
+1563:     case "bots/get":
+1564:       return toBot(uid, s(input.botId) ?? "", await readBot(uid, s(input.botId) ?? ""));
+1565:     case "bots/create": {
+1566:       const bot = await createBot(uid, input);
+1567:       emitRoster();
+1568:       return bot;
+1569:     }
+1570:     case "bots/update": {
+1571:       const bot = await updateBot(uid, input);
+1572:       emitRoster();
+1573:       return bot;
+1574:     }
+1575:     case "bots/archive":
+1576:       await readBot(uid, s(input.botId) ?? "-");
+1577:       await update(dbRef("jolts", uid, s(input.botId)!), { "rk/archivedAt": new Date().toISOString(), updatedAt: Date.now() });
+1578:       emitRoster();
+1579:       return { ok: true };
+1580:     case "bots/restore":
+1581:       await update(dbRef("jolts", uid, s(input.botId) ?? "-"), { "rk/archivedAt": null, updatedAt: Date.now() });
+1582:       emitRoster();
+1583:       return { ok: true };
+1584:     case "bots/remove":
+1585:       await deleteBot(uid, s(input.botId) ?? "-");
+1586:       emitRoster();
+1587:       return { ok: true, removedGroupIds: [] };
+1588:     case "bots/removePreview":
+1589:       return [];
+1590:     case "bots/reorder":
+1591:       return { ok: true };
+1592:     case "groups/list":
+1593:       return listGroups(uid);
+1594:     case "groups/listArchived":
+1595:       return listGroups(uid, true);
+1596:     case "groups/get":
+1597:       return toGroup(uid, s(input.groupId) ?? "", await readGroup(uid, s(input.groupId) ?? "-"));
+1598:     case "groups/create":
+1599:       return createGroup(uid, input);
+1600:     case "groups/update":
+1601:       return updateGroup(uid, input);
+1602:     case "groups/archive":
+1603:       await update(dbRef("users", uid, "groups", s(input.groupId) ?? "-"), { archivedAt: input.archived === false ? null : new Date().toISOString() });
+1604:       emitRoster();
+1605:       return { ok: true };
+1606:     case "groups/remove":
+1607:     case "groups/delete":
+1608:       await removeGroup(uid, s(input.groupId) ?? "-");
+1609:       return { ok: true };
+1610:     case "botSections/list":
+1611:       return [];
+1612:     case "groups/exists": {
+1613:       const ids = Array.isArray(input.botIds) ? [...(input.botIds as string[])].sort().join(",") : "";
+1614:       const hit = Object.entries(await readGroups(uid)).find(([, g]) => [...(g.botIds ?? [])].sort().join(",") === ids);
+1615:       const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
+1616:       return hit ? { ...base, exists: true, groupId: hit[0] } : { ...base, exists: false };
+1617:     }
+1618:     case "onboarding/firstBot":
+1619:       return emptyAnswer(proc)?.value ?? null;
+1620:     case "spacePolicy/get":
+1621:       // The user's own space: no policy, and bots are theirs to create.
+1622:       return { model: null, membersCreateBots: true, allowedTools: null, canEdit: false };
+1623:     case "aiConsent/status":
+1624:       return { scope: "jolts", version: "1", recipients: [] };
+1625:     case "threads/get":
+1626:       return threadSnapshot(uid, input);
+1627:     case "threads/head": {
+1628:       if (s(input.groupId) && !input.sideThreadId) return { threadId: (await readGroup(uid, s(input.groupId)!)).threadId, cursor: nextSeq() };
+1629:       const botId = s(input.botId);
+1630:       if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+1631:       return { threadId: await mainChatId(uid, botId), cursor: nextSeq() };
+1632:     }
+1633:     case "threads/messages": {
+1634:       const snapshot = await threadSnapshot(uid, input);
+1635:       // Everything is in the first page; nothing older to load.
+1636:       return input.before !== undefined
+1637:         ? { threadId: snapshot.threadId, messages: [], olderCursor: null }
+1638:         : { threadId: snapshot.threadId, messages: snapshot.messages, olderCursor: null };
+1639:     }
+1640:     case "threads/send":
+1641:       return sendToBot(uid, input);
+1642:     case "artifacts/create":
+1643:       return createArtifact(uid, input);
+1644:     case "artifacts/get": {
+1645:       const id = s(input.artifactId) ?? "-";
+1646:       const file = (await get(dbRef("users", uid, "files", id))).val() as StoredFile | null;
+1647:       if (!file) throw new RpcFailure(404, "That file is gone.", "NOT_FOUND");
+1648:       return { ...toArtifact(id, file), contentBase64: file.data };
+1649:     }
+1650:     case "artifacts/list":
+1651:     case "artifacts/listSpace": {
+1652:       const all = ((await get(dbRef("users", uid, "files")).catch(() => null))?.val() ?? {}) as Record<string, StoredFile>;
+1653:       const botId = s(input.botId);
+1654:       const rows = Object.entries(all)
+1655:         .filter(([, f]) => f && (!botId || f.botId === botId) && (!input.madeByBots || f.byBot))
+1656:         .sort((a, b) => (b[1].createdAt ?? 0) - (a[1].createdAt ?? 0))
+1657:         .slice(0, 60)
+1658:         .map(([id, f]) => ({ ...toArtifact(id, f), versionCount: 1 }));
+1659:       return proc === "artifacts/list" ? rows.map(({ versionCount: _v, ...r }) => r) : { items: rows, nextCursor: null };
+1660:     }
+1661:     case "artifacts/remove": {
+1662:       await remove(dbRef("users", uid, "files", s(input.artifactId) ?? "-"));
+1663:       return { ok: true };
+1664:     }
+1665:     case "threads/react": {
+1666:       // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
+1667:       const botId = s(input.botId);
+1668:       const messageId = s(input.messageId);
+1669:       const reaction = s(input.reaction);
+1670:       if (!botId || !messageId || !reaction || input.groupId || input.sideThreadId) throw notAvailable();
+1671:       const chatId = await mainChatId(uid, botId);
+1672:       const existing = (await readMessages(uid, chatId)).find(([, m]) => m.role === "user" && m.replyTo === messageId && m.text === reaction);
+1673:       if (existing) {
+1674:         await remove(dbRef("messages", uid, chatId, existing[0]));
+1675:       } else {
+1676:         const seq = nextSeq();
+1677:         const created = push(dbRef("messages", uid, chatId));
+1678:         await set(created, { role: "user", text: reaction, replyTo: messageId, createdAt: Date.now(), seq, clientNonce: s(input.clientNonce) ?? "" });
+1679:         emit(uid, botId, chatId, "thread.message.created", {
+1680:           messageId: created.key,
+1681:           role: "user",
+1682:           seq,
+1683:           blocks: [{ kind: "text", text: reaction }],
+1684:           userId: uid,
+1685:           replyToMessageId: messageId,
+1686:         });
+1687:       }
+1688:       return { ok: true, runIds: [`react-${nextSeq()}`] };
+1689:     }
+1690:     case "threads/clear": {
+1691:       if (s(input.groupId)) {
+1692:         const g = await readGroup(uid, s(input.groupId)!);
+1693:         await remove(dbRef("messages", uid, g.threadId));
+1694:         emit(uid, g.botIds?.[0] ?? "", g.threadId, "thread.cleared", {});
+1695:         return emptyAnswer(proc)?.value ?? { ok: true };
+1696:       }
+1697:       const botId = s(input.botId);
+1698:       if (!botId) throw notAvailable();
+1699:       const chatId = await mainChatId(uid, botId);
+1700:       await remove(dbRef("messages", uid, chatId));
+=== server.ts 1840-end ===
+1840:           passkeyRpId: null,
+1841:           nativePasskeys: { ios: false, android: false },
+1842:           passkeySignInUrl: null,
+1843:           crispWebsiteId: null,
+1844:         });
+1845:       case "sign-in/email": {
+1846:         const credential = await signInWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+1847:         return session(credential.user);
+1848:       }
+1849:       case "sign-up/email": {
+1850:         const credential = await createUserWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+1851:         const name = String(body.name ?? "").trim();
+1852:         if (name) await updateProfile(credential.user, { displayName: name }).catch(() => undefined);
+1853:         await update(dbRef("users", credential.user.uid), {
+1854:           email: credential.user.email ?? "",
+1855:           lastSignIn: serverTimestamp(),
+1856:         }).catch(() => undefined);
+1857:         await ensureMainBot(credential.user.uid, name || displayName(credential.user)).catch(() => undefined);
+1858:         return session(credential.user);
+1859:       }
+1860:       case "get-session": {
+1861:         const user = await currentUser();
+1862:         if (!user) return ok(null);
+1863:         return ok({
+1864:           session: { token: tokenFor(user), userId: user.uid, expiresAt: new Date(Date.now() + 365 * 864e5).toISOString() },
+1865:           user: { id: user.uid, email: user.email, name: displayName(user), emailVerified: user.emailVerified },
+1866:         });
+1867:       }
+1868:       case "sign-out":
+1869:         await signOut(auth).catch(() => undefined);
+1870:         return ok({ success: true });
+1871:       case "request-password-reset":
+1872:       case "forget-password":
+1873:         await sendPasswordResetEmail(auth, String(body.email ?? "").trim()).catch(() => undefined);
+1874:         return ok({ status: true });
+1875:       case "update-user": {
+1876:         const user = await currentUser();
+1877:         if (!user) return fail(401, "Sign in again", "UNAUTHORIZED");
+1878:         if (typeof body.name === "string" && body.name.trim()) await updateProfile(user, { displayName: body.name.trim() });
+1879:         return ok({ status: true });
+1880:       }
+1881:       case "account-security":
+1882:         return ok({
+1883:           hasPassword: true,
+1884:           passwordChangeEnabled: false,
+1885:           freshOidcAuth: false,
+1886:           ssoLinked: false,
+1887:           emailDeletion: false,
+1888:           sso: null,
+1889:         });
+1890:       default:
+1891:         return fail(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+1892:     }
+1893:   } catch (error) {
+1894:     return fail(400, authErrorText(error));
+1895:   }
+1896: }
+1897: 
+1898: // ---------------------------------------------------------------------------------------------
+1899: // Transport
+1900: 
+1901: function urlOf(input: Parameters<typeof fetch>[0]): string {
+1902:   return typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url;
+1903: }
+1904: 
+1905: async function readBody(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Input> {
+1906:   const raw = init?.body ?? (typeof input === "object" && !(input instanceof URL) ? await (input as Request).text().catch(() => "") : "");
+1907:   if (typeof raw !== "string" || !raw) return {};
+1908:   try {
+1909:     const parsed = JSON.parse(raw) as unknown;
+1910:     return parsed && typeof parsed === "object" ? (parsed as Input) : {};
+1911:   } catch {
+1912:     return {};
+1913:   }
+1914: }
+1915: 
+1916: /** Answers a request to JOLTS_API_BASE on the device. */
+1917: export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
+1918:   const url = urlOf(input);
+1919:   const path = url.slice(JOLTS_API_BASE.length).split("?")[0] ?? "";
+1920:   const body = await readBody(input, init);
+1921:   if (path.startsWith("/api/auth/")) return authRoute(path.slice("/api/auth/".length), body, url);
+1922:   if (path === "/api/voice/speak") {
+1923:     const user = await requireUser();
+1924:     try {
+1925:       const voice = s(body.voiceId) ?? (await savedVoiceId(user.uid));
+1926:       return await fishSpeak(String(body.text ?? ""), init?.signal ?? undefined, voice);
+1927:     } catch (error) {
+1928:       const message = error instanceof Error && error.message ? error.message : "Could not speak that.";
+1929:       return jsonResponse(url, 502, { error: message });
+1930:     }
+1931:   }
+1932:   if (path === "/api/voice/transcribe") {
+1933:     await requireUser();
+1934:     const audioBase64 = String(body.audioBase64 ?? "");
+1935:     if (!audioBase64) return jsonResponse(url, 400, { error: "There was no audio to hear." });
+1936:     try {
+1937:       const text = await transcribeVoice(
+1938:         audioBase64,
+1939:         String(body.mimeType ?? "audio/m4a"),
+1940:         s(body.language),
+1941:         init?.signal ?? undefined,
+1942:       );
+1943:       return jsonResponse(url, 200, { text });
+1944:     } catch (error) {
+1945:       const message = error instanceof Error && error.message ? error.message : "Could not hear that.";
+1946:       return jsonResponse(url, 502, { error: message });
+1947:     }
+1948:   }
+1949:   if (!path.startsWith("/rpc/")) return jsonResponse(url, 404, { code: "NOT_AVAILABLE", message: NOT_AVAILABLE });
+1950:   const proc = path.slice("/rpc/".length);
+1951:   const rpcInput = (body.json && typeof body.json === "object" ? body.json : {}) as Input;
+1952:   try {
+1953:     if (proc === "threads/subscribe") {
+1954:       const user = await requireUser();
+1955:       const botId = s(rpcInput.botId);
+1956:       const groupId = s(rpcInput.groupId);
+1957:       if ((!botId && !groupId) || rpcInput.sideThreadId) throw notAvailable();
+1958:       const threadId = groupId ? (await readGroup(user.uid, groupId)).threadId : await mainChatId(user.uid, botId!);
+1959:       const cursor = typeof rpcInput.cursor === "number" ? rpcInput.cursor : -1;
+1960:       return eventStream(url, threadId, cursor, init?.signal);
+1961:     }
+1962:     if (proc === "notifications/subscribe") {
+1963:       await requireUser();
+1964:       return eventStream(url, ROSTER, lastSeq, init?.signal);
+1965:     }
+1966:     if (proc.endsWith("/subscribe") || proc === "spaces/signals" || proc.includes("Signals") || proc.includes("Ticks")) {
+1967:       await requireUser();
+1968:       // Nothing changes on another device's behalf in jolts; the stream stays open and quiet.
+1969:       return eventStream(url, null, -1, init?.signal);
+1970:     }
+1971:     const output = await callProcedure(proc, rpcInput, init?.signal, url);
+1972:     return jsonResponse(url, 200, { json: output });
+1973:   } catch (error) {
+1974:     if (error instanceof RpcFailure) {
+1975:       return jsonResponse(url, error.status, { json: { defined: false, code: error.code, status: error.status, message: error.message } });
+1976:     }
+1977:     const message = error instanceof Error && error.message ? error.message : "Something went wrong.";
+1978:     return jsonResponse(url, 400, { json: { defined: false, code: "BAD_REQUEST", status: 400, message } });
+1979:   }
+1980: }
+1981: 
+=== apps/mobile/lib/jolts/groq.ts lines 180-330 / 398 ===
+180:       buffer = lines.pop() ?? "";
+181:       for (const line of lines) handleLine(line);
+182:     }
+183:     buffer += decoder.decode();
+184:   } else {
+185:     buffer = await res.text();
+186:   }
+187:   for (const line of buffer.split("\n")) handleLine(line);
+188:   return { raw, sources, finish };
+189: }
+190: 
+191: const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+192: 
+193: function retryAfterMs(
+194:   res: { headers?: { get?: (k: string) => string | null } },
+195:   attempt: number,
+196:   message = "",
+197: ): number {
+198:   const header = Number(res.headers?.get?.("retry-after"));
+199:   if (Number.isFinite(header) && header > 0) return Math.min(header * 1000, 30_000);
+200:   // Groq often puts the wait in the error text instead of a header: "try again in 7.5s".
+201:   const said = /try again in ([0-9.]+)\s*(ms|s|m)/i.exec(message);
+202:   if (said) {
+203:     const unit = said[2] === "ms" ? 1 : said[2] === "m" ? 60_000 : 1000;
+204:     const value = Number(said[1]) * unit;
+205:     if (Number.isFinite(value) && value > 0) return Math.min(value + 300, 30_000);
+206:   }
+207:   return Math.min(800 * 2 ** attempt, 6000);
+208: }
+209: 
+210: /** Order of models tried for one reply: the bot's own, then other models on the same free key. */
+211: function chainFor(model: string): string[] {
+212:   // Pictures and files: every model in this chain can see images.
+213:   if (model === `${VISION_MODEL}#vision`) return [VISION_MODEL, GEMINI_MAIN, GEMINI_25, GEMINI_LITE];
+214:   const first = normalizeModel(model);
+215:   const rest = [FALLBACK_MODEL, "openai/gpt-oss-120b", S2_MODEL, S1_MODEL, GEMINI_MAIN, GEMINI_LITE, GEMINI_25].filter((m) => m !== first);
+216:   return [first, ...rest];
+217: }
+218: 
+219: const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.";
+220: 
+221: const FRIENDLY_BUSY = "Jolts couldn't answer just now. Send that again in a moment.";
+222: 
+223: /** Streams the reply; onText gets the visible text so far. Retries rate limits and falls back across models. */
+224: /** Replies, and keeps going when a long answer hits the length cap (up to 3 more parts). */
+225: export async function groqReply(
+226:   model: string,
+227:   messages: ChatTurn[],
+228:   onText: (text: string) => void = () => undefined,
+229: ): Promise<Reply> {
+230:   let total = "";
+231:   let sources: Source[] = [];
+232:   let used = model;
+233:   let turns = messages;
+234:   for (let part = 0; part < 13; part++) {
+235:     const prefix = total;
+236:     let shown = "";
+237:     let r: Reply & { finish?: string };
+238:     try {
+239:       r = await replyOnce(used, turns, (t) => {
+240:         shown = t;
+241:         onText(prefix ? `${prefix}${t}` : t);
+242:       });
+243:     } catch (e) {
+244:       // A long answer that was cut off (rate limit, dropped stream) must not stop mid-code:
+245:       // keep what was already written and ask the model to continue in another part.
+246:       const partial = prefix ? `${prefix}${shown}` : shown;
+247:       if (!partial.trim() || part >= 12) {
+248:         if (partial.trim()) {
+249:           total = partial;
+250:           break;
+251:         }
+252:         throw e;
+253:       }
+254:       total = partial;
+255:       await sleep(900 * (part + 1));
+256:       turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
+257:       continue;
+258:     }
+259:     total = prefix ? `${prefix}${r.text}` : r.text;
+260:     sources = [...sources, ...r.sources].slice(0, 8);
+261:     // A vision reply keeps going on the vision chain; any other keeps the model that answered.
+262:     used = model.endsWith("#vision") ? model : r.model;
+263:     // Continue when the output cap was hit, or the stream ended inside an unfinished code block.
+264:     const openFence = (total.match(/```/g)?.length ?? 0) % 2 === 1;
+265:     if (r.finish !== "length" && !(r.finish === undefined && openFence)) break;
+266:     if (part >= 12 || total.length > 60000) break;
+267:     turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
+268:   }
+269:   return { text: total, sources, model: isGemini(used) || used.endsWith("#vision") ? model.replace("#vision", "") : used };
+270: }
+271: 
+272: async function replyOnce(
+273:   model: string,
+274:   messages: ChatTurn[],
+275:   onText: (text: string) => void,
+276: ): Promise<Reply & { finish?: string }> {
+277:   let lastError = "";
+278:   for (const used of chainFor(model || DEFAULT_MODEL)) {
+279:     for (let attempt = 0; attempt < 3; attempt++) {
+280:       let res: Awaited<ReturnType<typeof call>>;
+281:       try {
+282:         res = await call(used, messages, settingsFor(used));
+283:       } catch (e) {
+284:         if (e instanceof SkipModel) break;
+285:         if (e instanceof GroqError) throw e;
+286:         lastError = "network";
+287:         await sleep(600 * (attempt + 1));
+288:         continue;
+289:       }
+290:       if (res.ok) {
+291:         try {
+292:           const { raw, sources, finish } = await readStream(res as unknown as Response, onText);
+293:           const text = withoutThinking(raw);
+294:           if (text) return { text, sources, model: used, finish };
+295:           lastError = "empty";
+296:           break;
+297:         } catch (e) {
+298:           lastError = e instanceof Error ? e.message : "stream";
+299:           if (/rate|limit|capacity|overload/i.test(lastError) && attempt < 2) {
+300:             await sleep(retryAfterMs(res, attempt, lastError));
+301:             continue;
+302:           }
+303:           break;
+304:         }
+305:       }
+306:       const body = (await res.json().catch(() => ({}))) as ErrorBody;
+307:       const bodyMessage = body.error?.message ?? "";
+308:       if (res.status === 401 || res.status === 403) {
+309:         // A refused key on one provider: the other provider may still answer.
+310:         lastError = String(res.status);
+311:         break;
+312:       }
+313:       if (res.status === 404) {
+314:         lastError = "404";
+315:         break;
+316:       }
+317:       if (res.status === 429 || res.status >= 500) {
+318:         lastError = String(res.status);
+319:         // A daily cap (TPD), quota/billing error or server error will not clear in seconds: jump to the next model right away.
+320:         const daily = /per day|tokens per day|TPD|daily|quota|billing/i.test(bodyMessage);
+321:         const wait = retryAfterMs(res, attempt, bodyMessage);
+322:         if (attempt >= 2 || daily || res.status >= 500 || wait > 12000) break;
+323:         // A per-minute window: wait it out instead of giving up.
+324:         await sleep(wait);
+325:         continue;
+326:       }
+327:       if (res.status === 413 || (res.status === 400 && /too large|tokens|context/i.test(bodyMessage))) {
+328:         // Too big for this key's per-minute budget: send only the system prompt and latest turn, small cap.
+329:         const short = [messages[0]!, ...messages.slice(1).slice(-1)].filter(Boolean);
+330:         const small = await call(used, short, { ...settingsFor(used), max_completion_tokens: Math.min(900, outputCap(used)) }).catch(() => null);
+=== grep pages/ rpc ===
+apps/mobile/app/page-share.tsx:46: const pageRead = rpcQuery("pages/get", { pageId, link: true });
+apps/mobile/app/page-share.tsx:58: await send("pages/setVisibility", {
+apps/mobile/app/page-share.tsx:69: stale: [pageRead.queryKey, grantsRead.queryKey, rpcQuery("pages/get", { pageId }).queryKey],
+apps/mobile/app/page.tsx:92: return await send("pages/pin", { pageId, ...input });
+apps/mobile/app/page.tsx:95: const current = await bestEffort("check page pins", send("pages/get", { pageId }));
+apps/mobile/app/page.tsx:104: rpcQuery("pages/chatPins", {}).queryKey.slice(0, -1),
+apps/mobile/app/pages.tsx:87: void rpc("pages/pin", { pageId: page.id, pinned: !page.pinned }).then(
+apps/mobile/components/thread/thread-pins.ts:28: rpcQuery("pages/chatPins", { botId: target.botId, groupId: target.groupId }),
+apps/mobile/lib/api/api-live.ts:140: "pages/ask",
+apps/mobile/lib/api/api-live.ts:206: "pages/followSource",
+apps/mobile/lib/api/api-live.ts:220: "pages/followCollections",
+apps/mobile/lib/api/roster-signals.ts:127: void refreshRpcQueries("pages/chatPins");
+apps/mobile/lib/jolts/server.test.ts:222: "pages/list",
+apps/mobile/lib/jolts/server.ts:5: // screens already handle, or a plain "not available in jolts" error. Nothing is faked.
+apps/mobile/lib/pages/page-card.tsx:70: read: (input) => rpc("pages/readCollection", { ...input, pageId }),
+apps/mobile/lib/pages/page-lists.ts:27: read: async (input) => rpc("pages/readCollection", { ...input, pageId }, await context()),
+apps/mobile/lib/pages/page-lists.ts:28: write: async (input) => rpc("pages/writeCollection", { ...input, pageId }, await context()),
+apps/mobile/lib/pages/page-routine-action.tsx:10: preview: (input, signal) => rpc("pages/routineAction", input, { signal }),
+apps/mobile/lib/pages/page-screen.test.tsx:157: if (proc === "pages/get") return { pinned: true, chatPinned: true };
+apps/mobile/lib/pages/page-screen.test.tsx:158: if (proc === "pages/pin" && input.destination === "sidebar" && input.pinned)
+apps/mobile/lib/pages/page-screen.test.tsx:160: if (proc === "pages/pin")
+apps/mobile/lib/pages/page-screen.test.tsx:165: if (proc === "pages/routineAction" || proc === "routines/runFromPage") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:95: if (proc === "pages/get") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:101: if (proc === "pages/setVisibility") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:199: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-share-screen.test.tsx:268: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-share-screen.test.tsx:334: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-source.ts:24: "pages/readSource",
+apps/mobile/lib/pages/pages-screen.test.tsx:103: if (proc === "pages/list") {
+apps/mobile/lib/pages/pages-screen.test.tsx:107: if (proc === "pages/pin" || proc === "pages/remove") {
+apps/mobile/lib/pages/pages-screen.test.tsx:108: if (proc === "pages/pin") page!.pinned = input.pinned as unknown as boolean;
+apps/mobile/lib/pages/pages-screen.test.tsx:111: return proc === "pages/pin" ? { ...page } : { ok: true };
+apps/mobile/lib/pages/pages-screen.test.tsx:113: if (proc === "pages/setVisibility") {
+apps/mobile/lib/pages/pages-screen.test.tsx:117: if (proc === "pages/rename") {
+apps/mobile/lib/pages/pages-screen.test.tsx:154: await rpc("pages/setVisibility", { pageId: "p1", visibility: "link" });
+apps/mobile/lib/pages/pages-screen.test.tsx:159: await rpc("pages/setVisibility", { pageId: "p1", visibility: "people" });
+apps/mobile/lib/pages/pages-screen.test.tsx:165: await rpc("pages/setVisibility", { pageId: "p1", visibility: "private" });
+apps/mobile/lib/pages/pages-screen.test.tsx:174: const renames = () => vi.mocked(rpc).mock.calls.filter(([proc]) => proc === "pages/rename");
+apps/mobile/lib/pages/pages-screen.test.tsx:191: expect(renames()).toEqual([["pages/rename", { pageId: "p1", title: "Launch plan" }]]);
+apps/mobile/lib/pages/pages.ts:157: const read = rpc("pages/get", options.link ? { pageId, link: true } : { pageId });
+apps/mobile/lib/pages/pages.ts:167: return rpc("pages/rename", { pageId, title }).finally(() => pageReads.delete(pageId));
+apps/mobile/lib/pages/pages.ts:171: return rpc("pages/remove", { pageId })
+apps/mobile/lib/pages/use-paged-pages.test.tsx:106: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "fresh" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:135: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "c1" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:164: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 8 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:168: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "c3" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:178: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:180: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 60 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:197: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 8 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:199: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b2", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:201: expect(read).toHaveBeenLastCalledWith("pages/list", { groupId: "g1", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.ts:60: void rpc("pages/list", input(undefined, limit)).then(
+apps/mobile/lib/pages/use-paged-pages.ts:83: const result = await rpc("pages/list", input(listed.nextCursor)).catch(() => null);
+=== grep page block in jolts ===

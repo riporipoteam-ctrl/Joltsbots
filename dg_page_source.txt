@@ -1,0 +1,246 @@
+import { pageSourceErrorOf } from "@rakazo/contracts";
+import { createPageSourceFollower, followStream } from "@rakazo/core";
+import { errorCode } from "@rakazo/core/user-error";
+import { captureApiRequestContext, rpc } from "../api/api";
+import { pageSourceTicks } from "../api/api-live";
+import {
+  currentForeground,
+  isForegroundState,
+  subscribeAppState,
+} from "../platform/app-foreground";
+
+/**
+ * One live reading of a page's source, as the person using this app. The page names only the
+ * source; the server finds the tool in the saved page and runs it with this person's own apps.
+ * Failures are reduced to a code, and nothing is kept: the next read asks again.
+ */
+export async function readPageSource(
+  page: { id: string; version: number; viewerSpaceId?: string },
+  sourceId: string,
+  signal: AbortSignal,
+): Promise<{ value: unknown; asOf: string } | { error: string }> {
+  try {
+    return await rpc(
+      "pages/readSource",
+      { pageId: page.id, version: page.version, sourceId },
+      {
+        signal,
+        requestContext: page.viewerSpaceId
+          ? await captureApiRequestContext(page.viewerSpaceId)
+          : undefined,
+      },
+    );
+  } catch (error) {
+    return { error: pageSourceErrorOf(errorCode(error)) };
+  }
+}
+
+type Reading = Awaited<ReturnType<typeof readPageSource>>;
+
+/** How the app's foreground state reaches the reader; the app's own by default. */
+type Foreground = {
+  now: () => boolean;
+  watch: (listener: (foreground: boolean) => void) => () => void;
+};
+
+const appForeground: Foreground = {
+  now: currentForeground,
+  watch: (listener) => subscribeAppState((state) => listener(isForegroundState(state))),
+};
+
+/**
+ * The live-source reader of one open page screen, for as long as `signal` is not aborted. The
+ * page's reads go through `readPageSource`; given `push`, the source is also followed on the
+ * server's stream, and each signal the app acts on reads again and passes the reading to the
+ * page. The stream is open only while the app is in the foreground. Nothing here schedules a read.
+ */
+export function createPageSourceReader(
+  page: { id: string; version: number; viewerSpaceId?: string },
+  signal: AbortSignal,
+  options: {
+    ticks?: typeof pageSourceTicks;
+    foreground?: Foreground;
+  } = {},
+) {
+  const ticks = options.ticks ?? pageSourceTicks;
+  const foreground = options.foreground ?? appForeground;
+  const follower = createPageSourceFollower({
+    read: (id) => readPageSource(page, id, signal),
+    follow: (id, onFrame, onEnded) => {
+      let stop: (() => void) | undefined;
+      let unwatch = () => {};
+      const ended = () => {
+        unwatch();
+        onEnded();
+      };
+      const open = () =>
+        followStream((opened) => Promise.resolve(ticks(page, id, opened)), onFrame, ended);
+      if (foreground.now()) stop = open();
+      unwatch = foreground.watch((visible) => {
+        if (!visible) {
+          stop?.();
+          stop = undefined;
+        } else stop ??= open();
+      });
+      return () => {
+        unwatch();
+        stop?.();
+      };
+    },
+    current: () => !signal.aborted,
+    hidden: () => !foreground.now(),
+  });
+  signal.addEventListener("abort", follower.stop, { once: true });
+  return (id: string, push?: (reading: Reading) => void) => follower.read(id, push);
+}
+
+
+=== use-paged-pages ===
+import type { PageSummary } from "@rakazo/contracts";
+import { PAGE_LIST_MAX_LIMIT } from "@rakazo/contracts";
+import { uniquePages } from "@rakazo/core";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { rpc } from "../api/api";
+
+const PAGE_SIZE = 5;
+
+type PagedPages =
+  | { status: "loading" }
+  | { status: "error"; error: unknown }
+  | {
+      status: "ready";
+      items: PageSummary[];
+      nextCursor: string | null;
+      generation: number;
+      paginationFailed: boolean;
+    };
+
+/**
+ * A bot's or group's pages, five at a time, read again each time the list comes back on screen
+ * (after Share, or a page a routine changed), as many as were shown, as the web list does.
+ * One "Show more" runs at a time, and a page of results that started before a reload (a pin,
+ * rename or delete) is dropped. The previous list stays visible during a reload, but its cursor
+ * cannot start a new page request. A failed "Show more" is reported until a retry succeeds or the
+ * list is read again.
+ */
+export function usePagedPages(owner: { botId?: string; groupId?: string }) {
+  const { botId, groupId } = owner;
+  const [listed, setListed] = useState<PagedPages>({ status: "loading" });
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    generation.current++;
+    setListed({ status: "loading" });
+  }, [botId, groupId]);
+  const loadingMore = useRef(false);
+  // How many of whose pages are shown: another bot or group starts again from five.
+  const shown = useRef({ owner: "", count: 0 });
+  useEffect(() => {
+    if (listed.status === "ready") shown.current.count = listed.items.length;
+  }, [listed]);
+  const input = useCallback(
+    (cursor?: string, limit = PAGE_SIZE) => ({
+      ...(botId ? { botId } : { groupId }),
+      limit,
+      ...(cursor ? { cursor } : {}),
+    }),
+    [botId, groupId],
+  );
+  const ownerKey = botId ? `bot:${botId}` : `group:${groupId}`;
+  useLayoutEffect(() => {
+    shown.current = { owner: ownerKey, count: 0 };
+  }, [ownerKey]);
+  const load = useCallback(() => {
+    if (shown.current.owner !== ownerKey) return;
+    const started = ++generation.current;
+    loadingMore.current = false;
+    const limit = Math.min(Math.max(shown.current.count, PAGE_SIZE), PAGE_LIST_MAX_LIMIT);
+    void rpc("pages/list", input(undefined, limit)).then(
+      (result) => {
+        if (started === generation.current)
+          setListed({ status: "ready", ...result, generation: started, paginationFailed: false });
+      },
+      (error: unknown) => {
+        if (started === generation.current) setListed({ status: "error", error });
+      },
+    );
+  }, [input, ownerKey]);
+  useFocusEffect(load);
+  const showMore = useCallback(async () => {
+    if (
+      listed.status !== "ready" ||
+      listed.generation !== generation.current ||
+      !listed.nextCursor ||
+      loadingMore.current
+    )
+      return;
+    loadingMore.current = true;
+    const started = generation.current;
+    try {
+      // Only the request's failure is reported as one; a failure from before a reload is dropped.
+      const result = await rpc("pages/list", input(listed.nextCursor)).catch(() => null);
+      if (started !== generation.current) return;
+      setListed((current) => {
+        if (current.status !== "ready" || current.generation !== started) return current;
+        if (!result) return { ...current, paginationFailed: true };
+        return {
+          ...current,
+          items: uniquePages([...current.items, ...result.items]),
+          nextCursor: result.nextCursor,
+          paginationFailed: false,
+        };
+      });
+    } finally {
+      if (started === generation.current) loadingMore.current = false;
+    }
+  }, [listed, input]);
+  return { listed, showMore, refresh: load };
+}
+
+
+=== page-state ===
+import type { PageStateSave } from "@rakazo/chat-ui/page-state";
+import { pageStateRetryable, usePageStateQueue, withSavedValues } from "@rakazo/chat-ui/page-state";
+import type { PageState } from "@rakazo/contracts";
+import type { QueryKey } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useAppForeground } from "../platform/app-foreground";
+import { queryClient, useSave } from "../query/query";
+import type { SettingsTarget } from "../query/settings-target";
+
+export function usePageStateSaver(
+  pageId: string,
+  /** `read` is the page read kept showing what was saved. */
+  options: { target?: SettingsTarget; read?: QueryKey } = {},
+) {
+  const queue = usePageStateQueue(pageId, (save) => saver.run(save));
+  const saver = useSave({
+    target: options.target,
+    save: (input: PageStateSave, send) => send("pageReviews/saveState", input),
+    onSaved: (_, input) => {
+      const { read } = options;
+      if (read) {
+        queryClient.setQueryData<{ readerState?: PageState }>(read, (cached) =>
+          withSavedValues(cached, input.values),
+        );
+      }
+      queue.saved();
+    },
+    onFailed: (error, input) => queue.failed(input, error),
+  });
+  const foreground = useAppForeground();
+  const wasForeground = useRef(foreground);
+  const { retry } = queue;
+  useEffect(() => {
+    if (foreground && !wasForeground.current) retry();
+    wasForeground.current = foreground;
+  }, [foreground, retry]);
+  return {
+    save: queue.save,
+    failed:
+      saver.error !== null &&
+      !saver.pending &&
+      saver.input?.pageId === pageId &&
+      pageStateRetryable(saver.error),
+  };
+}

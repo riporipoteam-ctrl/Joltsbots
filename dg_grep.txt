@@ -1,0 +1,61 @@
+apps/mobile/app/page-share.tsx:46: const pageRead = rpcQuery("pages/get", { pageId, link: true });
+apps/mobile/app/page-share.tsx:58: await send("pages/setVisibility", {
+apps/mobile/app/page-share.tsx:69: stale: [pageRead.queryKey, grantsRead.queryKey, rpcQuery("pages/get", { pageId }).queryKey],
+apps/mobile/app/page.tsx:92: return await send("pages/pin", { pageId, ...input });
+apps/mobile/app/page.tsx:95: const current = await bestEffort("check page pins", send("pages/get", { pageId }));
+apps/mobile/app/page.tsx:104: rpcQuery("pages/chatPins", {}).queryKey.slice(0, -1),
+apps/mobile/app/pages.tsx:87: void rpc("pages/pin", { pageId: page.id, pinned: !page.pinned }).then(
+apps/mobile/components/thread/message-mention-accessibility.test.tsx:55: ? { type: "page", value: page[1], pageId: page[2] }
+apps/mobile/components/thread/thread-pins.ts:28: rpcQuery("pages/chatPins", { botId: target.botId, groupId: target.groupId }),
+apps/mobile/lib/api/api-live.ts:140: "pages/ask",
+apps/mobile/lib/api/api-live.ts:206: "pages/followSource",
+apps/mobile/lib/api/api-live.ts:220: "pages/followCollections",
+apps/mobile/lib/api/roster-signals.ts:127: void refreshRpcQueries("pages/chatPins");
+apps/mobile/lib/cards/ask-card.test.tsx:622: page: [{ kind: "page", pageId: "page-1", version: 1, title: "Plan" }],
+apps/mobile/lib/jolts/server.test.ts:222: "pages/list",
+apps/mobile/lib/jolts/server.ts:5: // screens already handle, or a plain "not available in jolts" error. Nothing is faked.
+apps/mobile/lib/pages/page-card.test.tsx:73: block: { kind: "page", pageId: "page-1", version: 1, title: "Plan" },
+apps/mobile/lib/pages/page-card.test.tsx:113: block: { kind: "page", pageId: "page-1", version: 1, title: "Plan" },
+apps/mobile/lib/pages/page-card.tsx:17: type PageBlock = Extract<MessageBlock, { kind: "page" }>;
+apps/mobile/lib/pages/page-card.tsx:70: read: (input) => rpc("pages/readCollection", { ...input, pageId }),
+apps/mobile/lib/pages/page-lists.ts:27: read: async (input) => rpc("pages/readCollection", { ...input, pageId }, await context()),
+apps/mobile/lib/pages/page-lists.ts:28: write: async (input) => rpc("pages/writeCollection", { ...input, pageId }, await context()),
+apps/mobile/lib/pages/page-routine-action.tsx:10: preview: (input, signal) => rpc("pages/routineAction", input, { signal }),
+apps/mobile/lib/pages/page-screen.test.tsx:157: if (proc === "pages/get") return { pinned: true, chatPinned: true };
+apps/mobile/lib/pages/page-screen.test.tsx:158: if (proc === "pages/pin" && input.destination === "sidebar" && input.pinned)
+apps/mobile/lib/pages/page-screen.test.tsx:160: if (proc === "pages/pin")
+apps/mobile/lib/pages/page-screen.test.tsx:165: if (proc === "pages/routineAction" || proc === "routines/runFromPage") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:95: if (proc === "pages/get") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:101: if (proc === "pages/setVisibility") {
+apps/mobile/lib/pages/page-share-screen.test.tsx:199: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-share-screen.test.tsx:268: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-share-screen.test.tsx:334: queryKey: rpcQuery("pages/get", { pageId: "page-1", link: true }).queryKey,
+apps/mobile/lib/pages/page-source.ts:24: "pages/readSource",
+apps/mobile/lib/pages/pages-screen.test.tsx:103: if (proc === "pages/list") {
+apps/mobile/lib/pages/pages-screen.test.tsx:107: if (proc === "pages/pin" || proc === "pages/remove") {
+apps/mobile/lib/pages/pages-screen.test.tsx:108: if (proc === "pages/pin") page!.pinned = input.pinned as unknown as boolean;
+apps/mobile/lib/pages/pages-screen.test.tsx:111: return proc === "pages/pin" ? { ...page } : { ok: true };
+apps/mobile/lib/pages/pages-screen.test.tsx:113: if (proc === "pages/setVisibility") {
+apps/mobile/lib/pages/pages-screen.test.tsx:117: if (proc === "pages/rename") {
+apps/mobile/lib/pages/pages-screen.test.tsx:154: await rpc("pages/setVisibility", { pageId: "p1", visibility: "link" });
+apps/mobile/lib/pages/pages-screen.test.tsx:159: await rpc("pages/setVisibility", { pageId: "p1", visibility: "people" });
+apps/mobile/lib/pages/pages-screen.test.tsx:165: await rpc("pages/setVisibility", { pageId: "p1", visibility: "private" });
+apps/mobile/lib/pages/pages-screen.test.tsx:174: const renames = () => vi.mocked(rpc).mock.calls.filter(([proc]) => proc === "pages/rename");
+apps/mobile/lib/pages/pages-screen.test.tsx:191: expect(renames()).toEqual([["pages/rename", { pageId: "p1", title: "Launch plan" }]]);
+apps/mobile/lib/pages/pages.ts:157: const read = rpc("pages/get", options.link ? { pageId, link: true } : { pageId });
+apps/mobile/lib/pages/pages.ts:167: return rpc("pages/rename", { pageId, title }).finally(() => pageReads.delete(pageId));
+apps/mobile/lib/pages/pages.ts:171: return rpc("pages/remove", { pageId })
+apps/mobile/lib/pages/use-paged-pages.test.tsx:106: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "fresh" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:135: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "c1" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:164: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 8 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:168: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5, cursor: "c3" });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:178: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:180: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 60 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:197: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b1", limit: 8 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:199: expect(read).toHaveBeenLastCalledWith("pages/list", { botId: "b2", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.test.tsx:201: expect(read).toHaveBeenLastCalledWith("pages/list", { groupId: "g1", limit: 5 });
+apps/mobile/lib/pages/use-paged-pages.ts:60: void rpc("pages/list", input(undefined, limit)).then(
+apps/mobile/lib/pages/use-paged-pages.ts:83: const result = await rpc("pages/list", input(listed.nextCursor)).catch(() => null);
+apps/mobile/lib/spaces/peer-chat.test.tsx:260: blocks: [{ kind: "page", pageId: "page", title: "Old page", version: 1 }],
+apps/mobile/lib/spaces/peer-chat.test.tsx:269: { kind: "page", pageId: "page", title: "New page", version: 2 },
+apps/mobile/lib/thread/send/thread-send.test.tsx:59: blocks: [{ kind: "page", pageId, version: 1, title: `Page ${pageId}` }],

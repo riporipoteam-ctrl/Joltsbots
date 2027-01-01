@@ -1,0 +1,142 @@
+1840:           passkeyRpId: null,
+1841:           nativePasskeys: { ios: false, android: false },
+1842:           passkeySignInUrl: null,
+1843:           crispWebsiteId: null,
+1844:         });
+1845:       case "sign-in/email": {
+1846:         const credential = await signInWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+1847:         return session(credential.user);
+1848:       }
+1849:       case "sign-up/email": {
+1850:         const credential = await createUserWithEmailAndPassword(auth, String(body.email ?? "").trim(), String(body.password ?? ""));
+1851:         const name = String(body.name ?? "").trim();
+1852:         if (name) await updateProfile(credential.user, { displayName: name }).catch(() => undefined);
+1853:         await update(dbRef("users", credential.user.uid), {
+1854:           email: credential.user.email ?? "",
+1855:           lastSignIn: serverTimestamp(),
+1856:         }).catch(() => undefined);
+1857:         await ensureMainBot(credential.user.uid, name || displayName(credential.user)).catch(() => undefined);
+1858:         return session(credential.user);
+1859:       }
+1860:       case "get-session": {
+1861:         const user = await currentUser();
+1862:         if (!user) return ok(null);
+1863:         return ok({
+1864:           session: { token: tokenFor(user), userId: user.uid, expiresAt: new Date(Date.now() + 365 * 864e5).toISOString() },
+1865:           user: { id: user.uid, email: user.email, name: displayName(user), emailVerified: user.emailVerified },
+1866:         });
+1867:       }
+1868:       case "sign-out":
+1869:         await signOut(auth).catch(() => undefined);
+1870:         return ok({ success: true });
+1871:       case "request-password-reset":
+1872:       case "forget-password":
+1873:         await sendPasswordResetEmail(auth, String(body.email ?? "").trim()).catch(() => undefined);
+1874:         return ok({ status: true });
+1875:       case "update-user": {
+1876:         const user = await currentUser();
+1877:         if (!user) return fail(401, "Sign in again", "UNAUTHORIZED");
+1878:         if (typeof body.name === "string" && body.name.trim()) await updateProfile(user, { displayName: body.name.trim() });
+1879:         return ok({ status: true });
+1880:       }
+1881:       case "account-security":
+1882:         return ok({
+1883:           hasPassword: true,
+1884:           passwordChangeEnabled: false,
+1885:           freshOidcAuth: false,
+1886:           ssoLinked: false,
+1887:           emailDeletion: false,
+1888:           sso: null,
+1889:         });
+1890:       default:
+1891:         return fail(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+1892:     }
+1893:   } catch (error) {
+1894:     return fail(400, authErrorText(error));
+1895:   }
+1896: }
+1897: 
+1898: // ---------------------------------------------------------------------------------------------
+1899: // Transport
+1900: 
+1901: function urlOf(input: Parameters<typeof fetch>[0]): string {
+1902:   return typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url;
+1903: }
+1904: 
+1905: async function readBody(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Input> {
+1906:   const raw = init?.body ?? (typeof input === "object" && !(input instanceof URL) ? await (input as Request).text().catch(() => "") : "");
+1907:   if (typeof raw !== "string" || !raw) return {};
+1908:   try {
+1909:     const parsed = JSON.parse(raw) as unknown;
+1910:     return parsed && typeof parsed === "object" ? (parsed as Input) : {};
+1911:   } catch {
+1912:     return {};
+1913:   }
+1914: }
+1915: 
+1916: /** Answers a request to JOLTS_API_BASE on the device. */
+1917: export async function joltsFetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
+1918:   const url = urlOf(input);
+1919:   const path = url.slice(JOLTS_API_BASE.length).split("?")[0] ?? "";
+1920:   const body = await readBody(input, init);
+1921:   if (path.startsWith("/api/auth/")) return authRoute(path.slice("/api/auth/".length), body, url);
+1922:   if (path === "/api/voice/speak") {
+1923:     const user = await requireUser();
+1924:     try {
+1925:       const voice = s(body.voiceId) ?? (await savedVoiceId(user.uid));
+1926:       return await fishSpeak(String(body.text ?? ""), init?.signal ?? undefined, voice);
+1927:     } catch (error) {
+1928:       const message = error instanceof Error && error.message ? error.message : "Could not speak that.";
+1929:       return jsonResponse(url, 502, { error: message });
+1930:     }
+1931:   }
+1932:   if (path === "/api/voice/transcribe") {
+1933:     await requireUser();
+1934:     const audioBase64 = String(body.audioBase64 ?? "");
+1935:     if (!audioBase64) return jsonResponse(url, 400, { error: "There was no audio to hear." });
+1936:     try {
+1937:       const text = await transcribeVoice(
+1938:         audioBase64,
+1939:         String(body.mimeType ?? "audio/m4a"),
+1940:         s(body.language),
+1941:         init?.signal ?? undefined,
+1942:       );
+1943:       return jsonResponse(url, 200, { text });
+1944:     } catch (error) {
+1945:       const message = error instanceof Error && error.message ? error.message : "Could not hear that.";
+1946:       return jsonResponse(url, 502, { error: message });
+1947:     }
+1948:   }
+1949:   if (!path.startsWith("/rpc/")) return jsonResponse(url, 404, { code: "NOT_AVAILABLE", message: NOT_AVAILABLE });
+1950:   const proc = path.slice("/rpc/".length);
+1951:   const rpcInput = (body.json && typeof body.json === "object" ? body.json : {}) as Input;
+1952:   try {
+1953:     if (proc === "threads/subscribe") {
+1954:       const user = await requireUser();
+1955:       const botId = s(rpcInput.botId);
+1956:       const groupId = s(rpcInput.groupId);
+1957:       if ((!botId && !groupId) || rpcInput.sideThreadId) throw notAvailable();
+1958:       const threadId = groupId ? (await readGroup(user.uid, groupId)).threadId : await mainChatId(user.uid, botId!);
+1959:       const cursor = typeof rpcInput.cursor === "number" ? rpcInput.cursor : -1;
+1960:       return eventStream(url, threadId, cursor, init?.signal);
+1961:     }
+1962:     if (proc === "notifications/subscribe") {
+1963:       await requireUser();
+1964:       return eventStream(url, ROSTER, lastSeq, init?.signal);
+1965:     }
+1966:     if (proc.endsWith("/subscribe") || proc === "spaces/signals" || proc.includes("Signals") || proc.includes("Ticks")) {
+1967:       await requireUser();
+1968:       // Nothing changes on another device's behalf in jolts; the stream stays open and quiet.
+1969:       return eventStream(url, null, -1, init?.signal);
+1970:     }
+1971:     const output = await callProcedure(proc, rpcInput, init?.signal, url);
+1972:     return jsonResponse(url, 200, { json: output });
+1973:   } catch (error) {
+1974:     if (error instanceof RpcFailure) {
+1975:       return jsonResponse(url, error.status, { json: { defined: false, code: error.code, status: error.status, message: error.message } });
+1976:     }
+1977:     const message = error instanceof Error && error.message ? error.message : "Something went wrong.";
+1978:     return jsonResponse(url, 400, { json: { defined: false, code: "BAD_REQUEST", status: 400, message } });
+1979:   }
+1980: }
+1981: 

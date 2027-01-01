@@ -1,0 +1,141 @@
+1560:       return listBots(uid);
+1561:     case "bots/listArchived":
+1562:       return listBots(uid, true);
+1563:     case "bots/get":
+1564:       return toBot(uid, s(input.botId) ?? "", await readBot(uid, s(input.botId) ?? ""));
+1565:     case "bots/create": {
+1566:       const bot = await createBot(uid, input);
+1567:       emitRoster();
+1568:       return bot;
+1569:     }
+1570:     case "bots/update": {
+1571:       const bot = await updateBot(uid, input);
+1572:       emitRoster();
+1573:       return bot;
+1574:     }
+1575:     case "bots/archive":
+1576:       await readBot(uid, s(input.botId) ?? "-");
+1577:       await update(dbRef("jolts", uid, s(input.botId)!), { "rk/archivedAt": new Date().toISOString(), updatedAt: Date.now() });
+1578:       emitRoster();
+1579:       return { ok: true };
+1580:     case "bots/restore":
+1581:       await update(dbRef("jolts", uid, s(input.botId) ?? "-"), { "rk/archivedAt": null, updatedAt: Date.now() });
+1582:       emitRoster();
+1583:       return { ok: true };
+1584:     case "bots/remove":
+1585:       await deleteBot(uid, s(input.botId) ?? "-");
+1586:       emitRoster();
+1587:       return { ok: true, removedGroupIds: [] };
+1588:     case "bots/removePreview":
+1589:       return [];
+1590:     case "bots/reorder":
+1591:       return { ok: true };
+1592:     case "groups/list":
+1593:       return listGroups(uid);
+1594:     case "groups/listArchived":
+1595:       return listGroups(uid, true);
+1596:     case "groups/get":
+1597:       return toGroup(uid, s(input.groupId) ?? "", await readGroup(uid, s(input.groupId) ?? "-"));
+1598:     case "groups/create":
+1599:       return createGroup(uid, input);
+1600:     case "groups/update":
+1601:       return updateGroup(uid, input);
+1602:     case "groups/archive":
+1603:       await update(dbRef("users", uid, "groups", s(input.groupId) ?? "-"), { archivedAt: input.archived === false ? null : new Date().toISOString() });
+1604:       emitRoster();
+1605:       return { ok: true };
+1606:     case "groups/remove":
+1607:     case "groups/delete":
+1608:       await removeGroup(uid, s(input.groupId) ?? "-");
+1609:       return { ok: true };
+1610:     case "botSections/list":
+1611:       return [];
+1612:     case "groups/exists": {
+1613:       const ids = Array.isArray(input.botIds) ? [...(input.botIds as string[])].sort().join(",") : "";
+1614:       const hit = Object.entries(await readGroups(uid)).find(([, g]) => [...(g.botIds ?? [])].sort().join(",") === ids);
+1615:       const base = (emptyAnswer(proc)?.value ?? {}) as Record<string, unknown>;
+1616:       return hit ? { ...base, exists: true, groupId: hit[0] } : { ...base, exists: false };
+1617:     }
+1618:     case "onboarding/firstBot":
+1619:       return emptyAnswer(proc)?.value ?? null;
+1620:     case "spacePolicy/get":
+1621:       // The user's own space: no policy, and bots are theirs to create.
+1622:       return { model: null, membersCreateBots: true, allowedTools: null, canEdit: false };
+1623:     case "aiConsent/status":
+1624:       return { scope: "jolts", version: "1", recipients: [] };
+1625:     case "threads/get":
+1626:       return threadSnapshot(uid, input);
+1627:     case "threads/head": {
+1628:       if (s(input.groupId) && !input.sideThreadId) return { threadId: (await readGroup(uid, s(input.groupId)!)).threadId, cursor: nextSeq() };
+1629:       const botId = s(input.botId);
+1630:       if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+1631:       return { threadId: await mainChatId(uid, botId), cursor: nextSeq() };
+1632:     }
+1633:     case "threads/messages": {
+1634:       const snapshot = await threadSnapshot(uid, input);
+1635:       // Everything is in the first page; nothing older to load.
+1636:       return input.before !== undefined
+1637:         ? { threadId: snapshot.threadId, messages: [], olderCursor: null }
+1638:         : { threadId: snapshot.threadId, messages: snapshot.messages, olderCursor: null };
+1639:     }
+1640:     case "threads/send":
+1641:       return sendToBot(uid, input);
+1642:     case "artifacts/create":
+1643:       return createArtifact(uid, input);
+1644:     case "artifacts/get": {
+1645:       const id = s(input.artifactId) ?? "-";
+1646:       const file = (await get(dbRef("users", uid, "files", id))).val() as StoredFile | null;
+1647:       if (!file) throw new RpcFailure(404, "That file is gone.", "NOT_FOUND");
+1648:       return { ...toArtifact(id, file), contentBase64: file.data };
+1649:     }
+1650:     case "artifacts/list":
+1651:     case "artifacts/listSpace": {
+1652:       const all = ((await get(dbRef("users", uid, "files")).catch(() => null))?.val() ?? {}) as Record<string, StoredFile>;
+1653:       const botId = s(input.botId);
+1654:       const rows = Object.entries(all)
+1655:         .filter(([, f]) => f && (!botId || f.botId === botId) && (!input.madeByBots || f.byBot))
+1656:         .sort((a, b) => (b[1].createdAt ?? 0) - (a[1].createdAt ?? 0))
+1657:         .slice(0, 60)
+1658:         .map(([id, f]) => ({ ...toArtifact(id, f), versionCount: 1 }));
+1659:       return proc === "artifacts/list" ? rows.map(({ versionCount: _v, ...r }) => r) : { items: rows, nextCursor: null };
+1660:     }
+1661:     case "artifacts/remove": {
+1662:       await remove(dbRef("users", uid, "files", s(input.artifactId) ?? "-"));
+1663:       return { ok: true };
+1664:     }
+1665:     case "threads/react": {
+1666:       // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
+1667:       const botId = s(input.botId);
+1668:       const messageId = s(input.messageId);
+1669:       const reaction = s(input.reaction);
+1670:       if (!botId || !messageId || !reaction || input.groupId || input.sideThreadId) throw notAvailable();
+1671:       const chatId = await mainChatId(uid, botId);
+1672:       const existing = (await readMessages(uid, chatId)).find(([, m]) => m.role === "user" && m.replyTo === messageId && m.text === reaction);
+1673:       if (existing) {
+1674:         await remove(dbRef("messages", uid, chatId, existing[0]));
+1675:       } else {
+1676:         const seq = nextSeq();
+1677:         const created = push(dbRef("messages", uid, chatId));
+1678:         await set(created, { role: "user", text: reaction, replyTo: messageId, createdAt: Date.now(), seq, clientNonce: s(input.clientNonce) ?? "" });
+1679:         emit(uid, botId, chatId, "thread.message.created", {
+1680:           messageId: created.key,
+1681:           role: "user",
+1682:           seq,
+1683:           blocks: [{ kind: "text", text: reaction }],
+1684:           userId: uid,
+1685:           replyToMessageId: messageId,
+1686:         });
+1687:       }
+1688:       return { ok: true, runIds: [`react-${nextSeq()}`] };
+1689:     }
+1690:     case "threads/clear": {
+1691:       if (s(input.groupId)) {
+1692:         const g = await readGroup(uid, s(input.groupId)!);
+1693:         await remove(dbRef("messages", uid, g.threadId));
+1694:         emit(uid, g.botIds?.[0] ?? "", g.threadId, "thread.cleared", {});
+1695:         return emptyAnswer(proc)?.value ?? { ok: true };
+1696:       }
+1697:       const botId = s(input.botId);
+1698:       if (!botId) throw notAvailable();
+1699:       const chatId = await mainChatId(uid, botId);
+1700:       await remove(dbRef("messages", uid, chatId));

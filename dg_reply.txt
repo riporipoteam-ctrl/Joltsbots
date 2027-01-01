@@ -1,0 +1,201 @@
+560:   return toGroup(uid, groupId, await readGroup(uid, groupId));
+561: }
+562: 
+563: async function removeGroup(uid: string, groupId: string) {
+564:   const g = await readGroup(uid, groupId);
+565:   await update(ref(firebaseDb()), {
+566:     [dbPath("users", uid, "groups", groupId)]: null,
+567:     [dbPath("chats", uid, g.threadId)]: null,
+568:     [dbPath("messages", uid, g.threadId)]: null,
+569:   });
+570:   emitRoster();
+571: }
+572: 
+573: /** The user wrote in a group: each member bot answers in turn, seeing what the others said. */
+574: async function sendToGroup(uid: string, input: { groupId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+575:   const groupId = input.groupId!;
+576:   const g = await readGroup(uid, groupId);
+577:   const chatId = g.threadId;
+578:   const typed = input.text?.trim() ?? "";
+579:   const files = await readFiles(uid, input.artifactIds ?? []);
+580:   if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
+581:   const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
+582:   const bots = await readBots(uid);
+583:   const members = (g.botIds ?? []).filter((b) => bots[b]);
+584:   const now = Date.now();
+585:   const userRef = push(dbRef("messages", uid, chatId));
+586:   const userSeq = nextSeq();
+587:   await set(userRef, { role: "user", text, createdAt: now, seq: userSeq, ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}) });
+588:   await update(dbRef("users", uid, "groups", groupId), { updatedAt: now, preview: text.slice(0, 200) });
+589:   emit(uid, members[0] ?? "", chatId, "thread.message.created", {
+590:     messageId: userRef.key, role: "user", seq: userSeq, blocks: [{ kind: "text", text }], userId: uid,
+591:     ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+592:   });
+593:   // A bot named in the message answers alone; otherwise everyone answers.
+594:   const named = members.filter((b) => new RegExp(`@?\\b${(bots[b]!.name ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(typed));
+595:   const speakers = named.length ? named : members;
+596:   const runId = `run-${userSeq}`;
+597:   void (async () => {
+598:     for (const botId of speakers) {
+599:       const bot = bots[botId]!;
+600:       const history = await readMessages(uid, chatId);
+601:       const roster = members.map((b) => bots[b]!.name).join(", ");
+602:       const turns: ChatTurn[] = [
+603:         { role: "system", content: `${systemPrompt(bot)}\n\nYou are in a group chat with the user and these bots: ${roster}. Messages from other bots start with their name in brackets. Answer as ${bot.name}, briefly, and add something new instead of repeating the others.` },
+604:         ...history
+605:           .filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo)
+606:           .slice(-30)
+607:           .map(([, m]) => m.role === "assistant" && m.botId !== botId
+608:             ? { role: "user" as const, content: `[${bots[m.botId ?? ""]?.name ?? "Bot"}] ${m.text ?? ""}` }
+609:             : { role: m.role as "user" | "assistant", content: m.text ?? "" }),
+610:       ];
+611:       if (files.length) turns[turns.length - 1] = { role: "user", content: withFiles(typed, files) };
+612:       await reply(uid, botId, chatId, bot, turns, `${runId}-${botId}`, groupId).catch(() => undefined);
+613:     }
+614:   })();
+615:   return { seq: userSeq, runId, taskId: runId };
+616: }
+617: 
+618: /** Keeps each request inside the free tier's small tokens-per-minute budget. */
+619: const MAX_TURN_CHARS = 6000;
+620: const MAX_HISTORY_CHARS = 20000;
+621: const MAX_CARRIED_FILE = 24000;
+622: 
+623: function clipText(text: string, max: number): string {
+624:   if (text.length <= max) return text;
+625:   return `${text.slice(0, max)}\n… (${text.length - max} more characters omitted)`;
+626: }
+627: 
+628: /** The newest website/code file the bot made earlier in this chat, as text. */
+629: async function lastMadeFile(uid: string, history: [string, StoredMessage][]): Promise<{ name: string; text: string } | null> {
+630:   for (let i = history.length - 1; i >= 0; i--) {
+631:     const [, m] = history[i]!;
+632:     if (m.role !== "assistant") continue;
+633:     const f = m.files?.[0];
+634:     if (!f) return null;
+635:     const stored = (await get(dbRef("users", uid, "files", f.id)).catch(() => null))?.val() as StoredFile | null;
+636:     if (!stored?.data) return null;
+637:     return { name: stored.name, text: decodeText(stored.data) };
+638:   }
+639:   return null;
+640: }
+641: 
+642: const FOLLOW_UP = /\b(it|that|this|them|those|website|site|page|file|code|game|app|better|improve|upgrade|fix|change|edit|update|redesign|tweak|add|remove|make|more)\b/i;
+643: 
+644: /** History + the user's new message, shrunk to fit the free token budget; carries the current file on follow-ups. */
+645: async function turnsFor(
+646:   uid: string,
+647:   history: [string, StoredMessage][],
+648:   bot: StoredBot,
+649:   typed: string,
+650:   files: (StoredFile & { id: string })[],
+651: ): Promise<ChatTurn[]> {
+652:   const past = history.filter(([, m]) => (m.role === "user" || m.role === "assistant") && !m.replyTo).slice(-30);
+653:   const kept: ChatTurn[] = [];
+654:   let budget = MAX_HISTORY_CHARS;
+655:   for (let i = past.length - 1; i >= 0; i--) {
+656:     const [, m] = past[i]!;
+657:     const content = clipText(m.text ?? "", MAX_TURN_CHARS);
+658:     if (!content) continue;
+659:     if (content.length > budget) break;
+660:     budget -= content.length;
+661:     kept.unshift({ role: m.role as "user" | "assistant", content });
+662:   }
+663:   let current: ChatTurn["content"] = withFiles(typed, files);
+664:   if (!files.length && FOLLOW_UP.test(typed)) {
+665:     const file = await lastMadeFile(uid, past);
+666:     if (file) {
+667:       const code = clipText(file.text, MAX_CARRIED_FILE);
+668:       current = `${typed}\n\n--- Your last saved file ${file.name} (the current version; when changing it, rewrite the whole file in one code block) ---\n${code}`;
+669:     }
+670:   }
+671:   return [{ role: "system", content: systemPrompt(bot) }, ...kept, { role: "user", content: current }];
+672: }
+673: 
+674: async function sendToBot(uid: string, input: { botId?: string; groupId?: string; sideThreadId?: string; text?: string; clientNonce?: string; artifactIds?: string[] }) {
+675:   if (input.groupId && !input.sideThreadId) return sendToGroup(uid, input);
+676:   if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
+677:   const typed = input.text?.trim() ?? "";
+678:   const files = await readFiles(uid, input.artifactIds ?? []);
+679:   if (!typed && !files.length) throw new RpcFailure(400, "Write a message first.", "BAD_REQUEST");
+680:   const text = [typed, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
+681:   const botId = input.botId;
+682:   // Voice calls mark their turns with a "call:<callId>:<nonce>" clientNonce; the call screen waits
+683:   // for a bot reply carrying that same callId.
+684:   const callId = callIdFromClientNonce(input.clientNonce);
+685:   const bot = await readBot(uid, botId);
+686:   const chatId = await mainChatId(uid, botId, bot);
+687:   const history = await readMessages(uid, chatId);
+688:   const now = Date.now();
+689:   const userRef = push(dbRef("messages", uid, chatId));
+690:   const userSeq = nextSeq();
+691:   await set(userRef, {
+692:     role: "user",
+693:     text,
+694:     createdAt: now,
+695:     seq: userSeq,
+696:     ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+697:     ...(callId ? { callId } : {}),
+698:   });
+699:   const chatUpdate: Record<string, unknown> = { updatedAt: now };
+700:   if (!history.some(([, m]) => m.role === "user")) chatUpdate.title = text.slice(0, 60);
+701:   await update(dbRef("chats", uid, chatId), chatUpdate);
+702:   await update(dbRef("jolts", uid, botId), { updatedAt: now, "rk/preview": text.slice(0, 200) });
+703:   emit(uid, botId, chatId, "thread.message.created", {
+704:     messageId: userRef.key,
+705:     role: "user",
+706:     seq: userSeq,
+707:     blocks: [{ kind: "text", text }],
+708:     userId: uid,
+709:     ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+710:     ...(callId ? { callId } : {}),
+711:   });
+712:   const runId = `run-${userSeq}`;
+713:   if (typed && (await tryDirectBotMessage(uid, botId, bot, chatId, typed).catch(() => false))) {
+714:     return { seq: userSeq, runId, taskId: runId };
+715:   }
+716:   const turns = await turnsFor(uid, history, bot, typed, files);
+717:   if (callId) turns[0] = { role: "system", content: `${turns[0]!.content}\n\nYou are on a live voice call. Answer in one to three short spoken sentences, plain speech only: no lists, no markdown, no links, no URLs, and never say "Sources" or read source titles aloud.` };
+718:   void reply(uid, botId, chatId, bot, turns, runId, undefined, callId);
+719:   return { seq: userSeq, runId, taskId: runId };
+720: }
+721: 
+722: const COMMAND = /\[\[create_bot\s*(\{[\s\S]*?\})\s*\]\]/g;
+723: const ASK = /\[\[ask_bot\s*(\{[\s\S]*?\})\s*\]\]/g;
+724: /** Only a message that asks for a new bot may create one ("hi" or "chat with him" never does). */
+725: const ASKS_FOR_BOT = /\b(create|make|add|build|set ?up|spin up|new)\b[^.?!\n]{0,60}\b(bot|bots|jolt|jolts|agent|assistant|helper)\b/i;
+726: /** Hides create_bot / ask_bot lines (finished or still streaming) from what the user sees. */
+727: function stripCommands(text: string): string {
+728:   return text
+729:     .replace(COMMAND, "")
+730:     .replace(ASK, "")
+731:     .replace(/\[\[(create_bot|ask_bot)[\s\S]*$/, "")
+732:     .replace(/\n{3,}/g, "\n\n")
+733:     .trim();
+734: }
+735: 
+736: /** Finds one of the user's bots by name (exact, or the name inside a longer phrase). */
+737: function botByName(bots: [string, StoredBot][], name: string, notId?: string): [string, StoredBot] | null {
+738:   const wanted = name.trim().toLowerCase().replace(/^@/, "");
+739:   if (!wanted) return null;
+740:   const pick = (pred: (n: string) => boolean) => bots.find(([id, b]) => id !== notId && pred((b.name ?? "").trim().toLowerCase()));
+741:   return pick((n) => n === wanted) ?? pick((n) => n.length > 1 && (wanted.includes(n) || n.includes(wanted))) ?? null;
+742: }
+743: 
+744: /**
+745:  * Bots talking to bots, for real: the message lands as a visible bubble in the receiving bot's
+746:  * chat (from the sending bot), that bot answers there with its own persona, model and history,
+747:  * and the answer comes back for the sender's chat.
+748:  */
+749: async function deliverToBot(
+750:   uid: string,
+751:   fromBotId: string,
+752:   fromName: string,
+753:   target: [string, StoredBot],
+754:   message: string,
+755: ): Promise<string> {
+756:   const [targetId, other] = target;
+757:   const otherChatId = await mainChatId(uid, targetId, other);
+758:   const now = Date.now();
+759:   const incomingRef = push(dbRef("messages", uid, otherChatId));
+760:   const incomingSeq = nextSeq();

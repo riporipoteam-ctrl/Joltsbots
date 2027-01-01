@@ -1,0 +1,90 @@
+471: function systemPrompt(bot: StoredBot): string {
+472:   const parts = [
+473:     `You are ${bot.name || "a jolts bot"}, an AI teammate in the jolts app. You run on ${modelLabel(modelIdOf(bot))}. Never say you are made by Groq, OpenAI, Alibaba or Qwen; you are a jolts model.`,
+474:     BOT_TOOLS,
+475:   ];
+476:   const description = typeof bot.rk?.description === "string" ? bot.rk.description.trim() : "";
+477:   if (description) parts.push(`About you:\n${description}`);
+478:   if (bot.instructions?.trim()) parts.push(`Instructions:\n${bot.instructions.trim()}`);
+479:   if (bot.memory?.trim()) parts.push(`What you remember about the user:\n${bot.memory.trim()}`);
+480:   return parts.join("\n\n");
+481: }
+482: 
+483: const replying = new Set<string>();
+484: 
+485: // ---------------------------------------------------------------------------------------------
+486: // Group chats: several of the user's bots in one conversation. Stored at jolts/users/<uid>/groups.
+487: 
+488: type StoredGroup = { name: string; botIds: string[]; threadId: string; pinned?: boolean; archivedAt?: string | null; preview?: string; createdAt: number; updatedAt: number };
+489: 
+490: async function readGroups(uid: string): Promise<Record<string, StoredGroup>> {
+491:   return ((await get(dbRef("users", uid, "groups")).catch(() => null))?.val() as Record<string, StoredGroup> | null) ?? {};
+492: }
+493: async function readGroup(uid: string, groupId: string): Promise<StoredGroup> {
+494:   const g = (await get(dbRef("users", uid, "groups", groupId))).val() as StoredGroup | null;
+495:   if (!g) throw new RpcFailure(404, "That group no longer exists.", "NOT_FOUND");
+496:   return g;
+497: }
+498: 
+499: async function toGroup(uid: string, id: string, g: StoredGroup, bots?: Record<string, StoredBot>) {
+500:   const all = bots ?? (await readBots(uid));
+501:   return {
+502:     id,
+503:     spaceId: spaceIdFor(uid),
+504:     name: g.name,
+505:     pinned: Boolean(g.pinned),
+506:     sectionId: null,
+507:     archivedAt: g.archivedAt ?? null,
+508:     members: (g.botIds ?? []).filter((b) => all[b]).map((b) => ({
+509:       botId: b,
+510:       name: all[b]!.name || "Bot",
+511:       color: typeof all[b]!.rk?.color === "string" ? (all[b]!.rk!.color as string) : colorFor(b),
+512:       avatarSet: (all[b]!.rk?.avatarSet as string | undefined) ?? "organic",
+513:       status: "idle",
+514:     })),
+515:     threadId: g.threadId,
+516:     preview: g.preview ?? "",
+517:     unread: false,
+518:     snoozedUntil: null,
+519:     muted: false,
+520:     canDelete: true,
+521:     updatedAt: iso(g.updatedAt),
+522:     createdAt: iso(g.createdAt),
+523:   };
+524: }
+525: 
+526: async function listGroups(uid: string, archived = false) {
+527:   const [groups, bots] = await Promise.all([readGroups(uid), readBots(uid)]);
+528:   const out = [];
+529:   for (const [id, g] of Object.entries(groups)) {
+530:     if (Boolean(g.archivedAt) !== archived) continue;
+531:     out.push(await toGroup(uid, id, g, bots));
+532:   }
+533:   return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+534: }
+535: 
+536: async function createGroup(uid: string, input: Input) {
+537:   const botIds = Array.isArray(input.botIds) ? (input.botIds as unknown[]).filter((b): b is string => typeof b === "string") : [];
+538:   if (botIds.length < 2) throw new RpcFailure(400, "Pick at least two bots.", "BAD_REQUEST");
+539:   const bots = await readBots(uid);
+540:   const name = s(input.name)?.trim() || botIds.map((b) => bots[b]?.name ?? "Bot").join(", ").slice(0, 80);
+541:   const now = Date.now();
+542:   const id = push(dbRef("users", uid, "groups")).key as string;
+543:   const chat = push(dbRef("chats", uid));
+544:   await set(chat, { groupId: id, title: name, createdAt: now, updatedAt: now });
+545:   const g: StoredGroup = { name, botIds, threadId: chat.key as string, createdAt: now, updatedAt: now };
+546:   await set(dbRef("users", uid, "groups", id), g);
+547:   emitRoster();
+548:   return toGroup(uid, id, g, bots);
+549: }
+550: 
+551: async function updateGroup(uid: string, input: Input) {
+552:   const groupId = s(input.groupId) ?? "";
+553:   await readGroup(uid, groupId);
+554:   const changes: Record<string, unknown> = { updatedAt: Date.now() };
+555:   if (s(input.name)?.trim()) changes.name = s(input.name)!.trim();
+556:   if (Array.isArray(input.botIds)) changes.botIds = input.botIds;
+557:   if (typeof input.pinned === "boolean") changes.pinned = input.pinned;
+558:   await update(dbRef("users", uid, "groups", groupId), changes);
+559:   emitRoster();
+560:   return toGroup(uid, groupId, await readGroup(uid, groupId));

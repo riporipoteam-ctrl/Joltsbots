@@ -226,6 +226,8 @@ export async function pageDocument(
     state?: PageState;
   } = {},
 ): Promise<string> {
+  // A website the bot wrote as one complete HTML file: show it as it is; the preview adds the sandbox policy.
+  if (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(page.code || "")) return page.code;
   const [runtime, images] = await Promise.all([
     loadPageRuntime(apiBase),
     readPageImages(page.pageId, page.version, page.images),

@@ -185,6 +185,7 @@ type StoredBot = {
 };
 type StoredChat = { botId?: string; title?: string; createdAt?: number; updatedAt?: number };
 type StoredMessage = {
+  pages?: { id: string; version: number; title: string }[];
   role?: "user" | "assistant" | "error";
   text?: string;
   createdAt?: number;
@@ -316,7 +317,8 @@ function blocksFor(message: StoredMessage) {
   const sources = message.callId ? [] : (message.sources ?? []).filter((s) => s?.url);
   if (sources.length) text += `\n\nSources:\n${sources.map((s) => `- [${s.title || s.url}](${s.url})`).join("\n")}`;
   const files = (message.files ?? []).filter((f) => f?.id).map((f) => ({ kind: "file", artifactId: f.id, mimeType: f.mimeType, name: f.name, size: Math.max(0, Math.floor(f.size || 0)) }));
-  return [{ kind: "text", text }, ...files];
+  const pages = (message.pages ?? []).map((p) => ({ kind: "page" as const, pageId: p.id, version: p.version, title: p.title }));
+  return [{ kind: "text", text }, ...files, ...pages];
 }
 
 function toMessage(threadId: string, botId: string, id: string, message: StoredMessage) {
@@ -870,34 +872,146 @@ async function tryDirectBotMessage(uid: string, botId: string, bot: StoredBot, c
   return true;
 }
 
+/** A website the bot built, listed and opened in the app Pages screen. */
+type StoredPage = {
+  title: string;
+  fileName: string;
+  html: string;
+  botId: string | null;
+  groupId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  currentVersion: number;
+  pinned?: boolean;
+  chatPinned?: boolean;
+  visibility?: string;
+};
+
+const HTML_DOC_START = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
+const HTML_COMPLETE = /<\/html\s*>\s*$/i;
+
+function pageTitleOf(html: string, fallback: string): string {
+  const t = /<title[^>]*>([\s\S]{0,160}?)<\/title>/i.exec(html)?.[1]?.replace(/\s+/g, " ").trim();
+  const title = t || fallback.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
+  return (title || "Website").slice(0, 200);
+}
+
+/** Puts a continued piece of one website back inside the same document instead of making a second file. */
+function joinHtmlPiece(doc: string, piece: string): { doc: string; separate: boolean } {
+  const restarted = HTML_DOC_START.test(piece);
+  if (restarted && HTML_COMPLETE.test(doc)) return { doc: piece, separate: true };
+  let add = piece;
+  if (restarted) {
+    // The model started the document again instead of continuing it: keep only what it adds.
+    const body = /<body[^>]*>([\s\S]*?)(?:<\/body>|$)/i.exec(piece)?.[1];
+    add = (body ?? piece.replace(/^[\s\S]*?<html[^>]*>/i, "")).replace(/<\/html\s*>\s*$/i, "");
+    if (/<head[\s>]/i.test(doc)) add = add.replace(/^[\s\S]*?<\/head>\s*(?:<body[^>]*>)?/i, "");
+  }
+  const closeAt = Math.max(doc.lastIndexOf("</body>"), doc.lastIndexOf("</BODY>"));
+  const htmlAt = Math.max(doc.lastIndexOf("</html>"), doc.lastIndexOf("</HTML>"));
+  if (closeAt > 0) return { doc: doc.slice(0, closeAt) + "\n" + add + "\n" + doc.slice(closeAt), separate: false };
+  if (htmlAt > 0) return { doc: doc.slice(0, htmlAt) + "\n" + add + "\n" + doc.slice(htmlAt), separate: false };
+  return { doc: doc + "\n" + add, separate: false };
+}
+
+async function upsertPage(uid: string, botId: string, name: string, html: string): Promise<{ id: string; version: number; title: string }> {
+  const all = ((await get(dbRef("users", uid, "pages")).catch(() => null))?.val() ?? {}) as Record<string, StoredPage>;
+  const now = Date.now();
+  const hit = Object.entries(all).find(([, p]) => p && p.html && p.fileName === name && (p.botId ?? "") === (botId ?? ""));
+  if (hit) {
+    const [id, prev] = hit;
+    const version = (prev.currentVersion || 1) + 1;
+    const title = pageTitleOf(html, prev.title || name);
+    await update(dbRef("users", uid, "pages", id), { html, title, updatedAt: now, currentVersion: version });
+    return { id, version, title };
+  }
+  const created = push(dbRef("users", uid, "pages"));
+  const title = pageTitleOf(html, name);
+  const rec: StoredPage = { title, fileName: name, html, botId: botId ?? null, createdAt: now, updatedAt: now, currentVersion: 1, pinned: false, visibility: "private" };
+  await set(created, rec);
+  return { id: created.key as string, version: 1, title };
+}
+
+function toPageSummary(id: string, p: StoredPage) {
+  return {
+    id,
+    title: p.title || "Website",
+    botId: p.botId ?? null,
+    groupId: p.groupId ?? null,
+    visibility: p.visibility === "link" || p.visibility === "people" ? p.visibility : "private",
+    currentVersion: p.currentVersion || 1,
+    pinned: !!p.pinned,
+    chatPinned: !!p.chatPinned,
+    icon: null,
+    iconColor: null,
+    createdAt: iso(p.createdAt),
+    updatedAt: iso(p.updatedAt),
+  };
+}
+
+function toPageDetail(id: string, p: StoredPage) {
+  return {
+    ...toPageSummary(id, p),
+    version: p.currentVersion || 1,
+    code: p.html,
+    images: {},
+    abilities: [],
+    owner: { name: "jolts", image: null },
+    shareUrl: null,
+  };
+}
 /** Websites and code the bot wrote become files the user can open and preview in the app. */
-async function saveCodeFiles(uid: string, botId: string, text: string): Promise<NonNullable<StoredMessage["files"]>> {
+/** Websites and code the bot wrote become files the user can open and preview in the app. */
+async function saveCodeFiles(uid: string, botId: string, text: string): Promise<{ files: NonNullable<StoredMessage["files"]>; pages: { id: string; version: number; title: string }[] }> {
   const files: NonNullable<StoredMessage["files"]> = [];
+  const pages: { id: string; version: number; title: string }[] = [];
   const blocks = [...text.matchAll(/(?:^|\n)([^\n`]*)\n?```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g)];
-  let n = 0;
+  // One website per reply: a continued piece is part of the same file, never a second website.html.
+  const docs: { name: string; body: string; html: boolean }[] = [];
   for (const [, before, langRaw, body] of blocks) {
-    if (files.length >= 4 || !body || body.trim().length < 80) continue;
+    if (!body || body.trim().length < 80) continue;
     const lang = (langRaw ?? "").toLowerCase();
     const named = (before ?? "").match(/([\w.-]+\.(html?|css|js|jsx|ts|tsx|py|json|md|swift|kt|java|c|cpp|go|rs|rb|php|sh|sql|ya?ml|txt))\b/i)?.[1];
     const isHtml = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(body);
     if (!isHtml && !named) continue;
-    n++;
-    const name = named ?? (n === 1 ? "website.html" : `website-${n}.html`);
-    const mimeType = isHtml ? "text/html" : /\.json$/i.test(name) ? "application/json" : "text/plain";
+    if (isHtml && !named) {
+      const last = [...docs].reverse().find((d) => d.html);
+      if (last) {
+        const joined = joinHtmlPiece(last.body, body);
+        if (!joined.separate) {
+          last.body = joined.doc;
+          continue;
+        }
+      }
+      const count = docs.filter((d) => d.html).length;
+      docs.push({ name: count === 0 ? "website.html" : "website-" + (count + 1) + ".html", body, html: true });
+      continue;
+    }
+    docs.push({ name: named as string, body, html: isHtml });
+  }
+  for (const d of docs) {
+    if (files.length >= 4) break;
+    const mimeType = d.html ? "text/html" : /\.json$/i.test(d.name) ? "application/json" : "text/plain";
     try {
-      const data = toBase64(body);
+      const data = toBase64(d.body);
       if (data.length > MAX_FILE_B64) continue;
       const created = push(dbRef("users", uid, "files"));
-      const file: StoredFile = { name, mimeType, data, size: Math.floor((data.length * 3) / 4), createdAt: Date.now(), botId, byBot: true };
+      const file: StoredFile = { name: d.name, mimeType, data, size: Math.floor((data.length * 3) / 4), createdAt: Date.now(), botId, byBot: true };
       await set(created, file);
-      files.push({ id: created.key as string, name, mimeType, size: file.size });
+      files.push({ id: created.key as string, name: d.name, mimeType, size: file.size });
+      if (d.html) {
+        try {
+          pages.push(await upsertPage(uid, botId, d.name, d.body));
+        } catch {
+          // The file is saved; the Pages list catches up next time.
+        }
+      }
     } catch {
       // Not saved; the code is still in the message.
     }
   }
-  return files;
+  return { files, pages };
 }
-
 /** Removes code blocks that were saved as files from the chat text, so the reply is prose + the file card. */
 function withoutSavedCode(text: string): string {
   return text
@@ -1109,7 +1223,9 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
     const asked = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
     const made = crossBot ? [] : await runBotCommands(uid, result.text, asked);
     const answers = crossBot ? [] : await runAskCommands(uid, botId, bot.name || "jolts", result.text);
-    const madeFiles = crossBot ? [] : await saveCodeFiles(uid, botId, result.text);
+    const savedCode = crossBot ? { files: [], pages: [] } : await saveCodeFiles(uid, botId, result.text);
+    const madeFiles = savedCode.files;
+    const madePages = savedCode.pages;
     let text = stripCommands(result.text);
     if (madeFiles.length) text = withoutSavedCode(text);
     if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Open it from your bots list, or ask me to message it.`).join("\n")}`;
@@ -1131,6 +1247,7 @@ async function reply(uid: string, botId: string, chatId: string, bot: StoredBot,
       model: result.model,
       ...(result.sources.length ? { sources: result.sources } : {}),
       ...(madeFiles.length ? { files: madeFiles } : {}),
+      ...(madePages.length ? { pages: madePages } : {}),
     };
   } catch (error) {
     saved = {
@@ -1662,6 +1779,54 @@ async function callProcedure(proc: string, input: Input, signal?: AbortSignal | 
       await remove(dbRef("users", uid, "files", s(input.artifactId) ?? "-"));
       return { ok: true };
     }
+    case "pages/list": {
+      const all = ((await get(dbRef("users", uid, "pages")).catch(() => null))?.val() ?? {}) as Record<string, StoredPage>;
+      const wantedBot = s(input.botId);
+      const wantedGroup = s(input.groupId);
+      const rows = Object.entries(all)
+        .filter(([, p]) => p && p.html)
+        .filter(([, p]) => (!wantedBot || (p.botId ?? "") === wantedBot) && (!wantedGroup || (p.groupId ?? "") === wantedGroup))
+        .sort((a, b) => Number(!!b[1].pinned) - Number(!!a[1].pinned) || (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0));
+      const limit = Math.min(Math.max(Number(input.limit) || 60, 1), 60);
+      return { items: rows.slice(0, limit).map(([id, p]) => toPageSummary(id, p)), nextCursor: null };
+    }
+    case "pages/get": {
+      const id = s(input.pageId) ?? "-";
+      const p = (await get(dbRef("users", uid, "pages", id)).catch(() => null))?.val() as StoredPage | null;
+      if (!p || !p.html) throw new RpcFailure(404, "This page is not available.", "NOT_FOUND");
+      return toPageDetail(id, p);
+    }
+    case "pages/pin": {
+      const id = s(input.pageId) ?? "-";
+      const p = (await get(dbRef("users", uid, "pages", id)).catch(() => null))?.val() as StoredPage | null;
+      if (!p || !p.html) throw new RpcFailure(404, "This page is not available.", "NOT_FOUND");
+      const destination = s(input.destination) === "chat" ? "chat" : "sidebar";
+      const pinned = !!input.pinned;
+      await update(dbRef("users", uid, "pages", id), destination === "chat" ? { chatPinned: pinned } : { pinned });
+      return toPageSummary(id, { ...p, ...(destination === "chat" ? { chatPinned: pinned } : { pinned }) });
+    }
+    case "pages/rename": {
+      const id = s(input.pageId) ?? "-";
+      const p = (await get(dbRef("users", uid, "pages", id)).catch(() => null))?.val() as StoredPage | null;
+      if (!p || !p.html) throw new RpcFailure(404, "This page is not available.", "NOT_FOUND");
+      const title = (s(input.title) ?? "").replace(/\s+/g, " ").trim().slice(0, 200) || p.title || "Website";
+      await update(dbRef("users", uid, "pages", id), { title, updatedAt: Date.now() });
+      return toPageSummary(id, { ...p, title });
+    }
+    case "pages/remove": {
+      await remove(dbRef("users", uid, "pages", s(input.pageId) ?? "-"));
+      return { ok: true };
+    }
+    case "pages/setVisibility": {
+      const id = s(input.pageId) ?? "-";
+      const p = (await get(dbRef("users", uid, "pages", id)).catch(() => null))?.val() as StoredPage | null;
+      if (!p || !p.html) throw new RpcFailure(404, "This page is not available.", "NOT_FOUND");
+      const visibility = s(input.visibility) ?? "private";
+      await update(dbRef("users", uid, "pages", id), { visibility });
+      return { visibility, shareUrl: null };
+    }
+    case "pages/chatPins":
+      return [];
     case "threads/react": {
       // A reaction is a one-emoji reply to the message; reacting again with the same emoji removes it.
       const botId = s(input.botId);

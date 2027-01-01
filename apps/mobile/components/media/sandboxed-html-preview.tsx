@@ -1,7 +1,17 @@
-import { withSandboxedArtifactCsp } from "@rakazo/core";
 import { useRef } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
+
+/** The sandbox policy for bot-made websites: the internet is allowed so CDN scripts (Three.js, GSAP, fonts) and remote pictures actually load. */
+const PREVIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src https: data: blob:; media-src https: data: blob:; font-src https: data:; connect-src https: data: blob:; form-action 'none'; base-uri 'none'";
+function withPreviewNetworkCsp(html: string): string {
+  const meta = '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">';
+  const leading = html.match(/^\s*<!doctype\s+html\s*>/i);
+  if (!leading) return '<!DOCTYPE html>' + meta + html;
+  const end = leading[0].length;
+  return html.slice(0, end) + meta + html.slice(end);
+}
 
 function isPreviewDocument(url: string): boolean {
   return url === "about:blank" || url === "about:blank/";
@@ -56,7 +66,7 @@ export function SandboxedHtmlPreview({
     <View style={styles.container}>
       <WebView
         ref={view}
-        source={{ html: appShell ? html : withSandboxedArtifactCsp(html), baseUrl: "about:blank" }}
+        source={{ html: appShell ? html : withPreviewNetworkCsp(html), baseUrl: "about:blank" }}
         style={[styles.webview, { backgroundColor: background }]}
         scrollEnabled={scrollEnabled}
         // iOS needs an explicit rate for normal momentum. Android forwards the string

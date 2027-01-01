@@ -216,7 +216,7 @@ function chainFor(model: string): string[] {
   return [first, ...rest];
 }
 
-const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything and do not restart code blocks.";
+const CONTINUE_PROMPT = "Continue exactly where you stopped, starting with the very next character. Do not repeat anything. If you were inside an html code block, do not write a new ``` fence and do not restart the page: output only the rest of the code, and close it with ``` only once the page is completely finished.";
 
 const FRIENDLY_BUSY = "Jolts couldn't answer just now. Send that again in a moment.";
 
@@ -231,7 +231,7 @@ export async function groqReply(
   let sources: Source[] = [];
   let used = model;
   let turns = messages;
-  for (let part = 0; part < 13; part++) {
+  for (let part = 0; part < 18; part++) {
     const prefix = total;
     let shown = "";
     let r: Reply & { finish?: string };
@@ -244,7 +244,7 @@ export async function groqReply(
       // A long answer that was cut off (rate limit, dropped stream) must not stop mid-code:
       // keep what was already written and ask the model to continue in another part.
       const partial = prefix ? `${prefix}${shown}` : shown;
-      if (!partial.trim() || part >= 12) {
+      if (!partial.trim() || part >= 17) {
         if (partial.trim()) {
           total = partial;
           break;
@@ -262,8 +262,9 @@ export async function groqReply(
     used = model.endsWith("#vision") ? model : r.model;
     // Continue when the output cap was hit, or the stream ended inside an unfinished code block.
     const openFence = (total.match(/```/g)?.length ?? 0) % 2 === 1;
-    if (r.finish !== "length" && !(r.finish === undefined && openFence)) break;
-    if (part >= 12 || total.length > 60000) break;
+    const openHtml = /<html[\s>]/i.test(total) && !/<\/html\s*>\s*$/i.test(total);
+    if (r.finish !== "length" && !openFence && !openHtml) break;
+    if (part >= 17 || total.length > 90000) break;
     turns = [...messages, { role: "assistant", content: total }, { role: "user", content: CONTINUE_PROMPT }];
   }
   return { text: total, sources, model: isGemini(used) || used.endsWith("#vision") ? model.replace("#vision", "") : used };

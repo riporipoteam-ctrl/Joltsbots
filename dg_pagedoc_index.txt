@@ -1,0 +1,37 @@
+##### packages/core/src/computers/artifact-sandbox.test.ts
+13:   pageViewerDocument,
+98: describe("pageViewerDocument", () => {
+102:     expect(pageViewerDocument({ ...base, touch: true })).toContain("<html data-touch>");
+103:     expect(pageViewerDocument({ ...base, reply: true, touch: true })).toContain(
+106:     expect(pageViewerDocument(base)).toContain("<html><head>");
+107:     expect(pageViewerDocument({ ...base, reply: true, ask: true })).toContain(
+115:     const html = pageViewerDocument({
+128:     const ja = pageViewerDocument({ ...base, lang: "ja" });
+135:     expect(pageViewerDocument({ ...base, surface: "#1f1f1f" })).toContain(
+138:     const injected = pageViewerDocument({ ...base, surface: "red}</style><script>x()</script>" });
+144: describe("pageViewerDocument live sources", () => {
+148:     expect(pageViewerDocument({ ...base, live: true })).toContain("<html data-live>");
+149:     expect(pageViewerDocument(base)).not.toContain("data-live");
+150:     expect(pageViewerDocument({ ...base, ask: true, live: true })).toContain(
+##### packages/core/src/computers/artifact-sandbox.ts
+18: export const SANDBOXED_ARTIFACT_CSP =
+29: export function withSandboxedArtifactCsp(html: string): string {
+40: export const PAGE_RUNTIME_PATH = "/api/v1/assets/page-runtime.js";
+41: export const CHART_RUNTIME_PATH = "/api/v1/assets/chart-runtime.js";
+43: export function chartViewerDocument(
+72: export const PAGE_PREVIEW_SCROLL_MESSAGE = "rakazo-page:scroll-preview";
+73: export function pagePreviewScrollGuard(requireFinePointer: boolean): string {
+101: export function pageViewerDocument(input: {
+166: export function pageReplyText(text: unknown): string | null {
+172: export function pageRoutineActionRequest(data: unknown): string | null {
+181: export function pageAskRequest(data: unknown): { id: string; text: string } | null {
+192: export function pageAskAnswer(id: string, text: string | null) {
+202: export function pageSourceRequest(data: unknown): { id: string } | null {
+213: export function pageSourceAnswer(
+241: export const PAGE_COPY_MAX_LENGTH = 20_000;
+247: export function pageCopyRequest(data: unknown): { id: string; text: string } | null {
+257: export function pageLinkRequest(data: unknown): string | null {
+271: export function pageStateRequest(data: unknown): PageState | null {
+286: export function pageCopyResult(id: string, ok: boolean) {
+291: export function pageSelectionRequest(message: unknown) {
+315: export function pageReviewSections(message: unknown): PageSectionAnchor[] | undefined {

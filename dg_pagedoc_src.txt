@@ -1,0 +1,348 @@
+1: import type { MessageBlock, PageSectionAnchor, PageState } from "@rakazo/contracts";
+2: import {
+3:   PAGE_ASK_MAX_LENGTH,
+4:   PAGE_LIVE_RESULT_MAX_BYTES,
+5:   PAGE_ROUTINE_KEY,
+6:   PAGE_SOURCE_ERRORS,
+7:   PAGE_SOURCE_ID_MAX_LENGTH,
+8:   PAGE_STATE_MAX_BYTES,
+9:   PAGE_STATE_MAX_KEYS,
+10:   PageSection,
+11:   PageSectionOccurrence,
+12:   PageStateSchema,
+13:   pageStateBytes,
+14: } from "@rakazo/contracts";
+15: 
+16: // Same policy as the web preview: nothing loads from the network, so a script
+17: // cannot send what it reads to a remote image or font URL.
+18: export const SANDBOXED_ARTIFACT_CSP =
+19:   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
+20: 
+21: const PLAIN_HTML_DOCTYPE = /^\s*<!doctype\s+html\s*>/i;
+22: 
+23: /**
+24:  * The CSP is a second layer, not the isolation boundary: on web that is the iframe's
+25:  * `sandbox="allow-scripts"` (no `allow-same-origin`); on native it is the WebView never
+26:  * sharing the app's cookies/storage and being blocked from navigating. Within that
+27:  * boundary the CSP still blocks outbound network requests a script might attempt.
+28:  */
+29: export function withSandboxedArtifactCsp(html: string): string {
+30:   const meta = `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_ARTIFACT_CSP}">`;
+31:   const leadingDoctype = html.match(PLAIN_HTML_DOCTYPE);
+32:   if (!leadingDoctype) return `<!DOCTYPE html>${meta}${html}`;
+33:   const end = leadingDoctype[0].length;
+34:   return `${html.slice(0, end)}${meta}${html.slice(end)}`;
+35: }
+36: 
+37: const HEX_COLOR = /^#[0-9a-f]{3,8}$/i;
+38: 
+39: /** Served by the API; the viewer inlines it, since the sandbox policy loads nothing. */
+40: export const PAGE_RUNTIME_PATH = "/api/v1/assets/page-runtime.js";
+41: export const CHART_RUNTIME_PATH = "/api/v1/assets/chart-runtime.js";
+42: 
+43: export function chartViewerDocument(
+44:   runtime: string,
+45:   { spec, data }: Extract<MessageBlock, { kind: "chart" }>,
+46:   theme: "light" | "dark",
+47: ): string {
+48:   const boot = JSON.stringify({ spec, data }).replace(/</g, "\\u003c");
+49:   return withSandboxedArtifactCsp(
+50:     [
+51:       `<!DOCTYPE html><html lang="en" style="color-scheme:${theme}"><meta charset="utf-8">`,
+52:       '<meta name="viewport" content="width=device-width, initial-scale=1">',
+53:       `<style>
+54:         body{box-sizing:border-box;height:100dvh;margin:0;padding:12px 16px;color:CanvasText;background:transparent;font:14px system-ui}
+55:         main{height:100%;display:flex;flex-direction:column}
+56:         #plot{flex:1;min-height:180px}
+57:         [hidden]{display:none}
+58:         h1{font-size:16px;margin:0 0 6px;font-weight:600;overflow-wrap:anywhere}
+59:         ul{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0 0 6px;padding:0;list-style:none;font-size:12px}
+60:         li{display:inline-flex;align-items:center;gap:6px;overflow-wrap:anywhere}
+61:         li span{flex:none;width:0.75em;height:0.75em;border-radius:25%}
+62:         svg{display:block;max-width:100%;height:auto}
+63:         [role=alert]{font-size:14px}
+64:       </style>`,
+65:       '<main><h1 hidden></h1><ul hidden></ul><div id="plot"></div></main>',
+66:       `<script id="chart-data" type="application/json">${boot}</script>`,
+67:       `<script>${runtime.replace(/<\/script/gi, "<\\/script")}</script>`,
+68:     ].join(""),
+69:   );
+70: }
+71: 
+72: export const PAGE_PREVIEW_SCROLL_MESSAGE = "rakazo-page:scroll-preview";
+73: export function pagePreviewScrollGuard(requireFinePointer: boolean): string {
+74:   const scrollbarRules = `
+75:   :root { overflow-anchor: none; scrollbar-width: none; }
+76:   :root::-webkit-scrollbar { display: none; }
+77: `;
+78:   const stylesheet = requireFinePointer
+79:     ? `@media (pointer: fine) {${scrollbarRules}}`
+80:     : scrollbarRules;
+81:   return `<style>${stylesheet}</style><script>
+82: (() => {
+83:   const shell = parent;
+84:   ${requireFinePointer ? 'const finePointer = matchMedia("(pointer: fine)");' : ""}
+85:   const scroll = window.scrollTo.bind(window);
+86:   addEventListener("message", (event) => {
+87:     const data = event.data;
+88:     if (${requireFinePointer ? "finePointer.matches && " : ""}event.source === shell && data?.type === "${PAGE_PREVIEW_SCROLL_MESSAGE}" && Number.isFinite(data.top) && data.top >= 0) {
+89:       scroll({ top: data.top, behavior: "instant" });
+90:     }
+91:   });
+92: })();
+93: </script>`;
+94: }
+95: 
+96: /**
+97:  * A page as one self-contained document for the same sandboxed viewers: the runtime
+98:  * and a boot script carrying the page's compiled code. `<` is escaped in the JSON so no page
+99:  * text can close the script element.
+100:  */
+101: export function pageViewerDocument(input: {
+102:   runtime: string;
+103:   /** The page compiled for the viewer, as the API returns it. */
+104:   code: string;
+105:   theme: "light" | "dark";
+106:   errorTitle: string;
+107:   /** The host surface the page sits on, as a hex colour; it paints behind the page on screen. */
+108:   surface?: string;
+109:   /** A scrollable, read-only preview follows the surrounding card’s scroll position. */
+110:   scrollPreview?: boolean;
+111:   /** A touch tablet or phone, where pages sit closer to the edge. */
+112:   touch?: boolean;
+113:   /** The host can put a page's reply in a chat composer beside it; public pages have none. */
+114:   reply?: boolean;
+115:   /** The host can send the page's questions into its chat and answer them. */
+116:   ask?: boolean;
+117:   runRoutine?: boolean;
+118:   /** The host replies with JSON strings and asks the reader to confirm page actions. */
+119:   confirmActions?: boolean;
+120:   /** The host reads live sources for the viewer; without it a page shows its snapshots. */
+121:   live?: boolean;
+122:   /** The host reads and changes the page's lists; without it a page says to open it in jolts. */
+123:   lists?: boolean;
+124:   review?: boolean;
+125:   commentLabel?: string;
+126:   reviewAnchor?: string;
+127:   reviewAnchorOccurrence?: number;
+128:   topInset?: number;
+129:   /** Pixels the host covers at the bottom (a docked composer); bottom bars and the end clear it. */
+130:   bottomInset?: number;
+131:   /** The reader's app language, for the kit's own words when the page does not set `lang`. */
+132:   lang?: string;
+133:   state?: PageState;
+134:   images?: Record<string, string>;
+135: }): string {
+136:   const boot = JSON.stringify({
+137:     code: input.code,
+138:     images: input.images,
+139:     theme: input.theme,
+140:     errorTitle: input.errorTitle,
+141:     lang: input.lang,
+142:     review: input.review || undefined,
+143:     commentLabel: input.commentLabel,
+144:     reviewAnchor: input.review ? input.reviewAnchor : undefined,
+145:     reviewAnchorOccurrence: input.review ? input.reviewAnchorOccurrence : undefined,
+146:     state: input.state,
+147:   }).replace(/</g, "\\u003c");
+148:   const inset = (edge: "top" | "bottom", pixels = 0) =>
+149:     Number.isFinite(pixels) && pixels > 0 ? `--rk-${edge}-inset:${Math.round(pixels)}px;` : "";
+150:   const insets = inset("top", input.topInset) + inset("bottom", input.bottomInset);
+151:   return [
+152:     `<!DOCTYPE html><html${input.touch ? " data-touch" : ""}${input.reply ? " data-reply" : ""}${input.ask ? " data-ask" : ""}${input.runRoutine ? " data-run-routine" : ""}${input.confirmActions ? " data-confirm-actions" : ""}${input.live ? " data-live" : ""}${input.lists ? " data-lists" : ""}><head><meta charset="utf-8">`,
+153:     '<meta name="viewport" content="width=device-width, initial-scale=1">',
+154:     input.scrollPreview ? pagePreviewScrollGuard(false) : "",
+155:     `<script>${input.runtime}</script>`,
+156:     input.surface !== undefined && HEX_COLOR.test(input.surface)
+157:       ? `<style>@media screen{:root[data-theme]{--background:${input.surface}}}</style>`
+158:       : "",
+159:     insets ? `<style>@media screen{:root{${insets}}}</style>` : "",
+160:     "</head>",
+161:     `<body><div id="root"></div><script>RakazoPage.mount(${boot})</script></body></html>`,
+162:   ].join("");
+163: }
+164: 
+165: /** A page reply's text on one line, as the chat's composer takes it; null when unusable. */
+166: export function pageReplyText(text: unknown): string | null {
+167:   if (typeof text !== "string") return null;
+168:   const clean = text.replace(/\s+/g, " ").trim();
+169:   return clean && clean.length <= 300 ? clean : null;
+170: }
+171: 
+172: export function pageRoutineActionRequest(data: unknown): string | null {
+173:   if (!data || typeof data !== "object") return null;
+174:   const { type, id } = data as { type?: unknown; id?: unknown };
+175:   return type === "rakazo-page:run-routine" && typeof id === "string" && PAGE_ROUTINE_KEY.test(id)
+176:     ? id
+177:     : null;
+178: }
+179: 
+180: /** A question a page asked its bot through `askBot`; null when it is not one the host sends. */
+181: export function pageAskRequest(data: unknown): { id: string; text: string } | null {
+182:   if (!data || typeof data !== "object") return null;
+183:   const { type, id, text } = data as { type?: unknown; id?: unknown; text?: unknown };
+184:   if (type !== "rakazo-page:ask" || typeof id !== "string" || typeof text !== "string") return null;
+185:   const question = text.trim();
+186:   if (id.length === 0 || id.length > 64 || !question || question.length > PAGE_ASK_MAX_LENGTH)
+187:     return null;
+188:   return { id, text: question };
+189: }
+190: 
+191: /** The answer `askBot` waits for: the bot's reply, or null when there is none to give. */
+192: export function pageAskAnswer(id: string, text: string | null) {
+193:   return text === null
+194:     ? { type: "rakazo-page:answer", id, ok: false }
+195:     : { type: "rakazo-page:answer", id, ok: true, text };
+196: }
+197: 
+198: /**
+199:  * A page's request for a live reading of one of its sources. Only the source id is kept: the tool
+200:  * and its arguments are in the stored page, and the page can never supply them.
+201:  */
+202: export function pageSourceRequest(data: unknown): { id: string } | null {
+203:   if (!data || typeof data !== "object") return null;
+204:   const { type, id } = data as { type?: unknown; id?: unknown };
+205:   if (type !== "rakazo-page:source-fetch" || typeof id !== "string") return null;
+206:   return id.length > 0 && id.length <= PAGE_SOURCE_ID_MAX_LENGTH ? { id } : null;
+207: }
+208: 
+209: /**
+210:  * What a page receives for a source: the value and its time, or one error code. Built field by
+211:  * field from the host's own result, so nothing else the host holds reaches the page.
+212:  */
+213: export function pageSourceAnswer(
+214:   id: string,
+215:   result: { value?: unknown; asOf?: unknown; error?: unknown } | null,
+216: ) {
+217:   const message = { type: "rakazo-page:source", id };
+218:   if (!result || "error" in result || !("value" in result)) {
+219:     const error = PAGE_SOURCE_ERRORS.find((known) => known === result?.error) ?? "failed";
+220:     return { ...message, ok: false as const, error };
+221:   }
+222:   let size: number;
+223:   try {
+224:     size = new TextEncoder().encode(JSON.stringify(result.value) ?? "").length;
+225:   } catch {
+226:     return { ...message, ok: false as const, error: "failed" as const };
+227:   }
+228:   if (size > PAGE_LIVE_RESULT_MAX_BYTES) {
+229:     return { ...message, ok: false as const, error: "too_large" as const };
+230:   }
+231:   const asOf =
+232:     typeof result.asOf === "string" && ISO_INSTANT.test(result.asOf) ? result.asOf : undefined;
+233:   return asOf === undefined
+234:     ? { ...message, ok: true as const, value: result.value }
+235:     : { ...message, ok: true as const, value: result.value, asOf };
+236: }
+237: 
+238: const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+239: 
+240: /** A page's copy buttons send at most this much; the kit refuses longer text before asking. */
+241: export const PAGE_COPY_MAX_LENGTH = 20_000;
+242: 
+243: /**
+244:  * Text a page asked the app to put on the clipboard, which the sandbox cannot reach on every
+245:  * browser or WebView. The app only ever writes it: no page message reads the clipboard back.
+246:  */
+247: export function pageCopyRequest(data: unknown): { id: string; text: string } | null {
+248:   if (!data || typeof data !== "object") return null;
+249:   const { type, id, text } = data as { type?: unknown; id?: unknown; text?: unknown };
+250:   if (type !== "rakazo-page:copy" || typeof id !== "string" || typeof text !== "string")
+251:     return null;
+252:   if (id.length === 0 || id.length > 64 || text.length === 0) return null;
+253:   return text.length <= PAGE_COPY_MAX_LENGTH ? { id, text } : null;
+254: }
+255: 
+256: /** A web or mail link a page asked the app to open; anything else stays inside the page. */
+257: export function pageLinkRequest(data: unknown): string | null {
+258:   if (!data || typeof data !== "object") return null;
+259:   const { type, url } = data as { type?: unknown; url?: unknown };
+260:   if (type !== "rakazo-page:open-link" || typeof url !== "string" || url.length > 4096) return null;
+261:   try {
+262:     const parsed = new URL(url);
+263:     return ["http:", "https:", "mailto:"].includes(parsed.protocol) ? parsed.href : null;
+264:   } catch {
+265:     return null;
+266:   }
+267: }
+268: 
+269: const PAGE_STATE_MESSAGE = "rakazo-page:state";
+270: 
+271: export function pageStateRequest(data: unknown): PageState | null {
+272:   if (!data || typeof data !== "object") return null;
+273:   const { type, values } = data as { type?: unknown; values?: unknown };
+274:   if (type !== PAGE_STATE_MESSAGE || !values || typeof values !== "object") return null;
+275:   const entries = Object.entries(values);
+276:   if (entries.length > PAGE_STATE_MAX_KEYS) return null;
+277:   const valid = entries.filter(
+278:     ([key, value]) => PageStateSchema.safeParse(Object.fromEntries([[key, value]])).success,
+279:   );
+280:   const kept = Object.fromEntries(valid);
+281:   // More than one save can hold is refused by the server anyway, so it is not sent.
+282:   return valid.length > 0 && pageStateBytes(kept) <= PAGE_STATE_MAX_BYTES ? kept : null;
+283: }
+284: 
+285: /** The answer a page's copy button waits for. */
+286: export function pageCopyResult(id: string, ok: boolean) {
+287:   return { type: "rakazo-page:copied", id, ok };
+288: }
+289: 
+290: /** A frame can suggest a quote. Only the host form can submit a comment. */
+291: export function pageSelectionRequest(message: unknown) {
+292:   if (
+293:     !message ||
+294:     typeof message !== "object" ||
+295:     !("type" in message) ||
+296:     message.type !== "rakazo-page:comment" ||
+297:     !("text" in message) ||
+298:     typeof message.text !== "string" ||
+299:     message.text.length > 1000 ||
+300:     !message.text.trim()
+301:   )
+302:     return;
+303:   const section = PageSection.safeParse("section" in message ? message.section : undefined);
+304:   const occurrence = PageSectionOccurrence.optional().safeParse(
+305:     "sectionOccurrence" in message ? message.sectionOccurrence : undefined,
+306:   );
+307:   if (!section.success || !occurrence.success) return;
+308:   return {
+309:     anchor: { section: section.data, sectionOccurrence: occurrence.data },
+310:     text: message.text.trim(),
+311:   };
+312: }
+313: 
+314: /** Untrusted labels from the shown frame, used only as choices in the host's comment form. */
+315: export function pageReviewSections(message: unknown): PageSectionAnchor[] | undefined {
+316:   if (
+317:     !message ||
+318:     typeof message !== "object" ||
+319:     !("type" in message) ||
+320:     message.type !== "rakazo-page:sections" ||
+321:     !("sections" in message) ||
+322:     !Array.isArray(message.sections)
+323:   )
+324:     return undefined;
+325:   const cleanSection = (label: unknown) =>
+326:     typeof label === "string" ? label.slice(0, 200).replace(/\s+/g, " ").trim() : "";
+327:   if ("anchors" in message && Array.isArray(message.anchors)) {
+328:     const seen = new Set<string>();
+329:     return message.anchors.slice(0, 80).flatMap((anchor: unknown) => {
+330:       if (!anchor || typeof anchor !== "object" || !("section" in anchor)) return [];
+331:       const section = cleanSection(anchor.section);
+332:       const occurrence = PageSectionOccurrence.safeParse(
+333:         "sectionOccurrence" in anchor ? anchor.sectionOccurrence : undefined,
+334:       );
+335:       if (!section || !occurrence.success) return [];
+336:       const key = JSON.stringify([section, occurrence.data]);
+337:       if (seen.has(key)) return [];
+338:       seen.add(key);
+339:       return [{ section, sectionOccurrence: occurrence.data }];
+340:     });
+341:   }
+342:   const labels = message.sections.slice(0, 80).flatMap((label: unknown) => {
+343:     const text = cleanSection(label);
+344:     return text ? [text] : [];
+345:   });
+346:   return [...new Set(labels)].map((section) => ({ section }));
+347: }
+348: 

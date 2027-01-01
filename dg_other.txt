@@ -1,0 +1,453 @@
+### page-abilities
+import * as z from "zod";
+import { Id } from "../ids.js";
+
+/**
+ * What a page version may ask its host for beyond showing itself and saving reader state. The
+ * server derives a version's abilities from its source, so a bot cannot claim fewer than it uses.
+ */
+export const PAGE_ABILITIES = ["ask", "notify"] as const;
+export const PageAbilitySchema = z.enum(PAGE_ABILITIES);
+export type PageAbility = z.infer<typeof PageAbilitySchema>;
+
+export const PageAbilitiesSchema = z
+  .array(PageAbilitySchema)
+  .max(PAGE_ABILITIES.length)
+  .refine((abilities) => new Set(abilities).size === abilities.length, "Abilities repeat");
+
+/** A stored list of abilities, keeping only the ones this release knows. */
+export function knownPageAbilities(values: readonly string[]): PageAbility[] {
+  return PAGE_ABILITIES.filter((ability) => values.includes(ability));
+}
+
+/**
+ * The requested abilities that this release knows and the page version uses.
+ */
+export function approvedPageAbilities(
+  requested: readonly string[],
+  used: readonly string[],
+): PageAbility[] {
+  return knownPageAbilities(requested).filter((ability) => used.includes(ability));
+}
+
+/** The most a page may ask its bot in one question. */
+export const PAGE_ASK_MAX_LENGTH = 2_000;
+/** The most of an answer a page receives. */
+export const PAGE_ANSWER_MAX_LENGTH = 20_000;
+
+export const PageAskInputSchema = z.strictObject({
+  text: z.string().trim().min(1).max(PAGE_ASK_MAX_LENGTH),
+  /** Makes a retried request send the question once. */
+  clientNonce: z.string().min(8).max(100),
+});
+export type PageAskInput = z.infer<typeof PageAskInputSchema>;
+
+/** `working` repeats while the bot runs, so a waiting client knows the request is alive. */
+export const PageAskEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("working") }),
+  z.strictObject({ kind: z.literal("answer"), text: z.string().max(PAGE_ANSWER_MAX_LENGTH) }),
+  z.strictObject({ kind: z.literal("failed"), message: z.string().max(500) }),
+]);
+export type PageAskEvent = z.infer<typeof PageAskEventSchema>;
+
+/** The key a page names one of its bot's routines by: what the host bridge passes on. */
+export const PAGE_ROUTINE_KEY = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export const PageRoutineActionInput = z.strictObject({
+  pageId: Id,
+  version: z.number().int().positive(),
+  routineId: Id,
+});
+export type PageRoutineAction = z.infer<typeof PageRoutineActionInput>;
+export const PageRoutineActionRevision = z.string().regex(/^[0-9a-f]{64}$/);
+export const PageRoutineActionPreview = z.strictObject({
+  name: z.string(),
+  revision: PageRoutineActionRevision,
+});
+
+export type PageRoutinePreview = z.infer<typeof PageRoutineActionPreview>;
+
+export const PAGE_NOTIFY_TITLE_MAX_LENGTH = 120;
+export const PAGE_NOTIFY_BODY_MAX_LENGTH = 400;
+
+### core index lines
+export * from "./account/ai-consent.js";
+export * from "./account/audit-filter.js";
+export * from "./account/auth-flow.js";
+export * from "./account/email-typo.js";
+export * from "./account/inbox.js";
+export * from "./account/organization-domains.js";
+export * from "./account/organizations.js";
+export * from "./account/passkey-offer.js";
+export * from "./account/password-policy.js";
+export * from "./account/product-analytics.js";
+export * from "./account/signup-attribution.js";
+export * from "./account/signup-policy.js";
+export * from "./account/space-availability.js";
+export * from "./agent-import/index.js";
+export * from "./agent-import/setup.js";
+export * from "./asks/answerable-ask.js";
+export * from "./asks/ask-replies.js";
+export * from "./asks/chat-app-asks.js";
+export * from "./avatars/avatar-clips.js";
+export * from "./avatars/avatar-designer.js";
+export * from "./avatars/avatar-life.js";
+export * from "./avatars/avatar-shape.js";
+export * from "./avatars/bot-avatar-colors.js";
+export * from "./avatars/bot-avatar-shapes.js";
+export * from "./avatars/group-avatar-layout.js";
+export * from "./avatars/logo-avatar-activity.js";
+export * from "./avatars/logo-avatar-activity-store.js";
+export * from "./avatars/logo-avatar-art.js";
+export * from "./avatars/logo-avatar-motion.js";
+export * from "./avatars/logo-avatar-traits.js";
+export * from "./avatars/notification-avatar.js";
+export * from "./billing/kind-limit.js";
+export * from "./billing/spending.js";
+export * from "./billing/subscription.js";
+export * from "./bots/bot-chat-route.js";
+export * from "./bots/bot-look.js";
+export * from "./bots/bot-mentions.js";
+export * from "./bots/bot-messages.js";
+export * from "./bots/bot-messages.prompt.js";
+export * from "./bots/bot-model.js";
+export * from "./bots/bot-sections.js";
+export * from "./bots/bot-sender-name.js";
+export * from "./bots/bot-templates.js";
+export * from "./bots/display-name.js";
+export * from "./bots/home-bots.js";
+export * from "./bots/identity-display.js";
+export * from "./bots/instruction-diff.js";
+export * from "./bots/open-work-list.js";
+export * from "./bots/room-settings.js";
+export * from "./calendar/local-day.js";
+export * from "./calendar/occurrences.js";
+export * from "./calls/auto-speak.js";
+export * from "./calls/barge-in.js";
+export * from "./calls/call-nonce.js";
+export * from "./calls/call-reply-speech.js";
+export * from "./calls/call-request.js";
+export * from "./calls/call-session.js";
+export * from "./calls/call-thread-guard.js";
+export * from "./calls/echo.js";
+export * from "./calls/farewell.js";
+export * from "./calls/live-voice-link.js";
+export * from "./calls/pcm-wav.js";
+export * from "./calls/speech-feed.js";
+export * from "./calls/speech-locale.js";
+export * from "./calls/speech-rate.js";
+export * from "./calls/speech-text.js";
+export * from "./calls/transcript-merge.js";
+export * from "./calls/voice-chat-groups.js";
+export * from "./calls/voice-response.js";
+export * from "./calls/voice-timing.js";
+export * from "./changelog/product-changelog.js";
+export * from "./collections/record-format.js";
+export * from "./collections/record-values.js";
+export * from "./composer/composer-draft-key.js";
+export * from "./composer/composer-mention-bindings.js";
+export * from "./composer/composer-mention-picker.js";
+export * from "./composer/composer-mentions.js";
+export * from "./composer/composer-slash.js";
+export * from "./composer/group-mentions.js";
+export * from "./composer/outbox-coordinator.js";
+export * from "./composer/send-reply.js";
+export * from "./composer/send-state.js";
+export * from "./composer/user-mentions.js";
+export * from "./computers/artifact-sandbox.js";
+export * from "./computers/computer-browsers.js";
+export * from "./computers/computer-state.js";
+export * from "./computers/computer-updates.js";
+export * from "./computers/home-versions.js";
+export * from "./computers/page-lists.js";
+export * from "./computers/page-source-feed.js";
+export * from "./computers/private-surface.js";
+export * from "./computers/screen-reconnect.js";
+export * from "./computers/table-document.js";
+export * from "./deployment/compose-update.js";
+export * from "./deployment/env-flag.js";
+export * from "./deployment/self-update.js";
+export * from "./devices/serve-native-requests.js";
+export * from "./devices/user-device-client.js";
+export * from "./integrations/app-connect.js";
+export * from "./integrations/cloud-agent.js";
+export * from "./integrations/connected-apps.js";
+export * from "./integrations/connection-catalog.js";
+export * from "./integrations/featured-connectors.js";
+export * from "./integrations/integration-catalog.js";
+export * from "./integrations/integration-catalog-search.js";
+export * from "./integrations/mcp.js";
+export * from "./integrations/mcp-app.js";
+export * from "./integrations/mcp-oauth-issuers.js";
+export * from "./integrations/mcp-server-update.js";
+export * from "./integrations/mcp-source-presets.js";
+export * from "./integrations/plugin-catalog.js";
+export * from "./integrations/vault.js";
+export * from "./locale/device-timezone.js";
+export * from "./locale/text-direction.js";
+export * from "./locale/translate.js";
+export * from "./locale/ui-locale.js";
+export * from "./mail/mailbox.js";
+export * from "./meetings/calendar-availability.js";
+export * from "./meetings/local-recording.js";
+export * from "./meetings/meeting-display.js";
+export * from "./messages/attachments.js";
+export * from "./messages/dashboard.js";
+export * from "./messages/events.js";
+export * from "./messages/markdown-plain.js";
+export * from "./messages/message-pages.js";
+export * from "./messages/message-reactions.js";
+export * from "./messages/message-replies.js";
+export * from "./messages/message-text.js";
+export * from "./messages/message-visibility.js";
+export * from "./messages/page-links.js";
+export * from "./messages/point-sources.js";
+export * from "./messages/product-card.js";
+export * from "./messages/product-text.js";
+export * from "./messages/remote-images.js";
+export * from "./messages/restock-notify.js";
+export * from "./messages/text-safety.js";
+export * from "./messages/time-separators.js";
+export * from "./messages/unread-divider.js";
+export * from "./messaging/messaging.prompt.js";
+export * from "./messaging/messaging-commands.js";
+export * from "./messaging/messaging-link-guard.js";
+export * from "./messaging/messaging-providers.js";
+export * from "./messaging/messaging-requests.js";
+export * from "./models/model-connection-error.js";
+export * from "./models/model-connection-form.js";
+export * from "./models/model-marks.js";
+export * from "./models/model-oauth.js";
+export * from "./models/model-probe.js";
+export * from "./models/model-providers.js";
+export * from "./models/model-role-settings.js";
+export * from "./models/model-settings-form.js";
+export * from "./models/provider-settings-form.js";
+export * from "./pages/review.js";
+export * from "./peers/peer-exchanges.js";
+export * from "./peers/peer-history.js";
+export * from "./peers/peer-messages.js";
+export * from "./phone-calls/phone-number.js";
+export * from "./primitives/async.js";
+export * from "./primitives/client-error.js";
+export * from "./primitives/client-id.js";
+export * from "./primitives/follow-stream.js";
+export * from "./primitives/format-compact-count.js";
+export * from "./primitives/format-file-size.js";
+export * from "./primitives/format-time-until.js";
+export * from "./primitives/http-response.js";
+export * from "./primitives/keyed-listeners.js";
+export * from "./primitives/list-search.js";
+export * from "./primitives/query-refresh.js";
+export * from "./primitives/records.js";
+export * from "./primitives/refresh-coalescer.js";
+export * from "./primitives/response-bytes.js";
+export * from "./primitives/retry.js";
+export * from "./primitives/retry-policy.js";
+export * from "./primitives/search.js";
+export * from "./primitives/shell-quote.js";
+export * from "./primitives/text-hash.js";
+export * from "./primitives/user-error.js";
+export * from "./primitives/utf8.js";
+export * from "./routines/inbound-routine.js";
+export * from "./routines/routine-dispatch.js";
+export * from "./routines/routine-draft.js";
+export * from "./routines/routine-mention-batcher.js";
+export * from "./routines/routine-runs.js";
+export * from "./routines/schedule.js";
+export * from "./runs/activity-sections.js";
+export * from "./runs/approval/action-approval.js";
+export * from "./runs/approval/git-control-files.js";
+export * from "./runs/approval/settled-approval.js";
+export * from "./runs/approval/shell-command-safety.js";
+export * from "./runs/external-effect-status.js";
+export * from "./runs/given-arguments.js";
+export * from "./runs/run-error.js";
+export * from "./runs/run-state.js";
+export * from "./runs/stuck-work.js";
+export * from "./runs/tool-activity.js";
+export * from "./skills/agent-skill.js";
+export * from "./skills/agent-skill.prompt.js";
+export * from "./skills/teach-playbook.js";
+export * from "./skills/teach-recording.js";
+export * from "./spaces/space-selection.js";
+export * from "./threads/chat-snooze.js";
+export * from "./threads/thread-message-updates.js";
+export * from "./threads/thread-scroll.js";
+export * from "./threads/thread-snapshot-events.js";
+export * from "./threads/thread-subscription.js";
+### blocksFor
+313: function blocksFor(message: StoredMessage) {
+314:   let text = message.text ?? "";
+315:   if (message.role === "error") text = `⚠️ ${text}`;
+316:   const sources = message.callId ? [] : (message.sources ?? []).filter((s) => s?.url);
+317:   if (sources.length) text += `\n\nSources:\n${sources.map((s) => `- [${s.title || s.url}](${s.url})`).join("\n")}`;
+318:   const files = (message.files ?? []).filter((f) => f?.id).map((f) => ({ kind: "file", artifactId: f.id, mimeType: f.mimeType, name: f.name, size: Math.max(0, Math.floor(f.size || 0)) }));
+319:   return [{ kind: "text", text }, ...files];
+320: }
+321: 
+322: function toMessage(threadId: string, botId: string, id: string, message: StoredMessage) {
+323:   const seq = typeof message.seq === "number" ? message.seq : (message.createdAt ?? 0);
+324:   return {
+325:     id,
+326:     threadId,
+327:     seq: Math.max(0, Math.floor(seq)),
+328:     role: message.role === "user" ? "user" : "bot",
+329:     blocks: blocksFor(message),
+330:     ...(message.role === "user" ? {} : { botId: message.botId ?? botId }),
+331:     ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}),
+332:     ...(message.replyTo ? { replyToMessageId: message.replyTo } : {}),
+333:     ...(message.callId ? { callId: message.callId } : {}),
+334:     createdAt: iso(message.createdAt),
+335:   };
+336: }
+337: 
+338: async function readMessages(uid: string, chatId: string) {
+339:   const value = ((await get(dbRef("messages", uid, chatId))).val() as Record<string, StoredMessage> | null) ?? {};
+340:   return Object.entries(value)
+341:     .sort(([, a], [, b]) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+342:     .slice(-200);
+343: }
+344: 
+345: // ---------------------------------------------------------------------------------------------
+346: // Live thread events (the original app subscribes to threads/subscribe as server-sent events)
+347: 
+348: let lastSeq = 0;
+349: /** Event and message sequence numbers: increasing, and above every stored message's time. */
+350: function nextSeq(): number {
+351:   lastSeq = Math.max(lastSeq + 1, Date.now());
+352:   return lastSeq;
+### StoredMessage
+187: type StoredMessage = {
+188:   role?: "user" | "assistant" | "error";
+189:   text?: string;
+190:   createdAt?: number;
+191:   seq?: number;
+192:   model?: string;
+193:   sources?: { title?: string; url?: string }[];
+194:   clientNonce?: string;
+195:   replyTo?: string;
+196:   botId?: string;
+197:   /** Set on bot-to-bot messages: the sending bot and its name. */
+198:   fromName?: string;
+199:   crossBot?: boolean;
+200:   callId?: string;
+201:   /** Files the bot made in this reply (websites, code), shown as previewable file cards. */
+202:   files?: { id: string; name: string; mimeType: string; size: number }[];
+203: };
+204: 
+205: const iso = (ms: number | undefined) => new Date(typeof ms === "number" && ms > 0 ? ms : Date.now()).toISOString();
+206: 
+207: function colorFor(id: string): string {
+208:   let h = 0;
+209:   for (const ch of id) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+210:   return BOT_COLORS.length ? BOT_COLORS[h % BOT_COLORS.length]! : "#6C5CE7";
+211: }
+212: 
+213: /** Old bots were saved with the Qwen id as their default; only a bot the user switched to S2 runs on S2. */
+214: const modelIdOf = (bot: StoredBot) => (bot.rk?.s2 === true ? S2_MODEL : S1_MODEL);
+215: 
+216: async function readBots(uid: string): Promise<Record<string, StoredBot>> {
+### StoredFile
+956: type StoredFile = { name: string; mimeType: string; data: string; size: number; createdAt: number; botId?: string; byBot?: boolean };
+957: const MAX_FILE_B64 = 1_400_000; // about 1 MB
+958: 
+959: async function createArtifact(uid: string, input: Input) {
+960:   const data = s(input.contentBase64) ?? "";
+961:   if (data.length > MAX_FILE_B64) throw new RpcFailure(400, "That file is too big. jolts takes files up to about 1 MB.", "BAD_REQUEST");
+962:   const created = push(dbRef("users", uid, "files"));
+963:   const file: StoredFile = {
+964:     name: s(input.name) ?? "file",
+965:     mimeType: s(input.mimeType) ?? "application/octet-stream",
+966:     data,
+967:     size: Math.floor((data.length * 3) / 4),
+968:     createdAt: Date.now(),
+969:     ...(s(input.botId) ? { botId: s(input.botId) } : {}),
+970:   };
+971:   await set(created, file);
+972:   return toArtifact(created.key as string, file);
+973: }
+974: 
+975: function toArtifact(id: string, file: StoredFile) {
+### readFiles
+990: async function readFiles(uid: string, ids: string[]): Promise<(StoredFile & { id: string })[]> {
+991:   const out: (StoredFile & { id: string })[] = [];
+992:   for (const id of ids.slice(0, 6)) {
+993:     const file = (await get(dbRef("users", uid, "files", id)).catch(() => null))?.val() as StoredFile | null;
+994:     if (file?.data) out.push({ ...file, id });
+995:   }
+996:   return out;
+997: }
+998: 
+999: function decodeText(b64: string): string {
+1000:   try {
+1001:     const bin = atob(b64);
+1002:     const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+1003:     return new TextDecoder().decode(bytes);
+1004:   } catch {
+1005:     return "";
+1006:   }
+1007: }
+1008: 
+1009: const TEXTY = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|csv|x-sh|sql))/;
+### server head 1-60
+1: // jolts has no server. The original app screens still speak their server's protocol (oRPC under
+2: // /rpc/* and better-auth under /api/auth/*), so every request to JOLTS_API_BASE is answered here,
+3: // on the device, from Firebase (auth + Realtime Database) and Groq. Anything that needs a real
+4: // server (computers, browser, integrations, billing, voice, ...) answers with an empty result the
+5: // screens already handle, or a plain "not available in jolts" error. Nothing is faked.
+6: import { BOT_COLORS, appContract } from "@rakazo/contracts";
+7: import { callIdFromClientNonce } from "@rakazo/core";
+8: import {
+9:   createUserWithEmailAndPassword,
+10:   sendPasswordResetEmail,
+11:   signInWithEmailAndPassword,
+12:   signOut,
+13:   updateProfile,
+14:   type User,
+15: } from "firebase/auth";
+16: import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
+17: import * as z from "zod";
+18: import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
+19: import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
+20: import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
+21: import { claimDailyCoins, isAdminEmail, isBanned } from "./plans";
+22: import { FISH_DEFAULT_VOICE, FISH_VOICES, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
+23: import { transcribeVoice, transcriptionConfigured } from "./transcribe";
+24: import { searchWeb } from "./search";
+25: import { authErrorText } from "./session";
+26: 
+27: import { JOLTS_API_BASE } from "../api/server-config";
+28: 
+29: export { JOLTS_API_BASE };
+30: export const isJoltsUrl = (url: string) => url === JOLTS_API_BASE || url.startsWith(`${JOLTS_API_BASE}/`);
+31: 
+32: const GROQ_PROVIDER = "groq";
+33: const GROQ_CREDENTIAL = "groq";
+34: const NOT_AVAILABLE = "This isn't available in jolts yet.";
+35: 
+36: class RpcFailure extends Error {
+37:   constructor(
+38:     readonly status: number,
+39:     message: string,
+40:     readonly code = "NOT_FOUND",
+41:   ) {
+42:     super(message);
+43:   }
+44: }
+45: const notAvailable = () => new RpcFailure(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+46: const unauthorized = () => new RpcFailure(401, "Sign in again", "UNAUTHORIZED");
+47: 
+48: // ---------------------------------------------------------------------------------------------
+49: // A Response the app's readers accept (they read `body.getReader()`, `headers`, `url`).
+50: 
+51: const encoder: { encode(text: string): Uint8Array } =
+52:   typeof TextEncoder === "function" ? new TextEncoder() : { encode: utf8 };
+53: function utf8(text: string): Uint8Array {
+54:   const out: number[] = [];
+55:   for (const ch of text) {
+56:     let c = ch.codePointAt(0) ?? 0;
+57:     if (c < 0x80) out.push(c);
+58:     else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+59:     else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+60:     else {

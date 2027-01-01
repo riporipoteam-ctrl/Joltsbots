@@ -1,0 +1,56 @@
+1: // jolts has no server. The original app screens still speak their server's protocol (oRPC under
+2: // /rpc/* and better-auth under /api/auth/*), so every request to JOLTS_API_BASE is answered here,
+3: // on the device, from Firebase (auth + Realtime Database) and Groq. Anything that needs a real
+4: // server (computers, browser, integrations, billing, voice, ...) answers with an empty result the
+5: // screens already handle, or a plain "not available in jolts" error. Nothing is faked.
+6: import { BOT_COLORS, appContract } from "@rakazo/contracts";
+7: import { callIdFromClientNonce } from "@rakazo/core";
+8: import {
+9:   createUserWithEmailAndPassword,
+10:   sendPasswordResetEmail,
+11:   signInWithEmailAndPassword,
+12:   signOut,
+13:   updateProfile,
+14:   type User,
+15: } from "firebase/auth";
+16: import { get, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
+17: import * as z from "zod";
+18: import { JOLTS_ROOT, firebaseAuth, firebaseDb } from "./firebase";
+19: import { type ChatTurn, type ContentPart, VISION_MODEL, DEFAULT_MODEL, MODEL_CHOICES, S1_MODEL, S2_MODEL, groqReply, modelLabel, normalizeModel } from "./groq";
+20: import { LIMITS, countS2Message, countWeeklyMessage } from "./usage";
+21: import { claimDailyCoins, isAdminEmail, isBanned } from "./plans";
+22: import { FISH_DEFAULT_VOICE, FISH_VOICES, fishConfigured, fishSpeak, splitForSpeech } from "./fish";
+23: import { transcribeVoice, transcriptionConfigured } from "./transcribe";
+24: import { searchWeb } from "./search";
+25: import { authErrorText } from "./session";
+26: 
+27: import { JOLTS_API_BASE } from "../api/server-config";
+28: 
+29: export { JOLTS_API_BASE };
+30: export const isJoltsUrl = (url: string) => url === JOLTS_API_BASE || url.startsWith(`${JOLTS_API_BASE}/`);
+31: 
+32: const GROQ_PROVIDER = "groq";
+33: const GROQ_CREDENTIAL = "groq";
+34: const NOT_AVAILABLE = "This isn't available in jolts yet.";
+35: 
+36: class RpcFailure extends Error {
+37:   constructor(
+38:     readonly status: number,
+39:     message: string,
+
+const NOT_AVAILABLE = "This isn't available in jolts yet.";
+const notAvailable = () => new RpcFailure(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+  if (!input.botId || input.groupId || input.sideThreadId) throw notAvailable();
+    if (modelId && provider && provider !== GROQ_PROVIDER) throw notAvailable();
+  if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+      if (!botId || input.groupId || input.sideThreadId) throw notAvailable();
+      if (!botId || !messageId || !reaction || input.groupId || input.sideThreadId) throw notAvailable();
+      if (!botId) throw notAvailable();
+      throw notAvailable();
+      if (!documentId.startsWith("memory-")) throw notAvailable();
+      if (!documentId.startsWith("memory-")) throw notAvailable();
+      if (!fishConfigured()) throw notAvailable();
+  throw notAvailable();
+        return fail(404, NOT_AVAILABLE, "NOT_AVAILABLE");
+  if (!path.startsWith("/rpc/")) return jsonResponse(url, 404, { code: "NOT_AVAILABLE", message: NOT_AVAILABLE });
+      if ((!botId && !groupId) || rpcInput.sideThreadId) throw notAvailable();

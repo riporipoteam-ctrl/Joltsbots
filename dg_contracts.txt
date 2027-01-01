@@ -1,0 +1,149 @@
+### packages/contracts/src/artifacts/artifacts-rpc.ts
+74: import { PageStateSchema } from "./page-reader-state.js";
+78:   PageDetailSchema,
+81:   PageSummarySchema,
+203:       .input(PageAccessInput.extend({ values: PageStateSchema }))
+221:         z.strictObject({ items: z.array(PageSummarySchema), nextCursor: z.string().nullable() }),
+232:       .output(PageDetailSchema),
+235:       .output(PageSummarySchema),
+244:           visibility: PageVisibilitySchema,
+250:         z.strictObject({ visibility: PageVisibilitySchema, shareUrl: z.string().nullable() }),
+254:       .output(z.array(PageSummarySchema.pick({ id: true, title: true }))),
+263:       .output(PageSummarySchema),
+### packages/contracts/src/artifacts/page-apps.ts
+4: import { PageStateSchema } from "./page-reader-state.js";
+5: import { PageDetailSchema, PageIconColorSchema } from "./pages.js";
+16:   page: PageDetailSchema,
+22: export const PageAppStateBodySchema = z.strictObject({ values: PageStateSchema });
+62:   return inSpace(`/api/v1/pages/${encodeURIComponent(pageId)}/app.webmanifest`, spaceId);
+80:   return inSpace(`/api/v1/pages/${encodeURIComponent(pageId)}/app-icon/${icon}.png`, spaceId);
+### packages/contracts/src/artifacts/pages.test.ts
+7:   PageSummarySchema,
+29:     PageSummarySchema.safeParse({
+34:       visibility: "private",
+35:       currentVersion: 1,
+### packages/contracts/src/artifacts/pages.ts
+4: import { PageStateSchema } from "./page-reader-state.js";
+61:   visibility: string;
+63:   return !!page.botId && !page.groupId && page.visibility === "private";
+78: export const PageSummarySchema = z.strictObject({
+83:   visibility: PageVisibilitySchema,
+86:   currentVersion: z.number().int().positive(),
+95: export type PageSummary = z.infer<typeof PageSummarySchema>;
+122: export const PageDetailSchema = z.strictObject({
+123:   ...PageSummarySchema.shape,
+127:   /** The version shown; `currentVersion` is the newest. */
+136:   shareUrl: z.string().nullable(),
+141:   readerState: PageStateSchema.optional(),
+156: export type PageDetail = z.infer<typeof PageDetailSchema>;
+161:   /** Compiled for the viewer, as in PageDetail. */
+172: export const SHARED_PAGE_PATH_PREFIX = "/api/v1/pages/shared/";
+### packages/testkit/src/product/pages.postgres.test.ts
+18:   PageDetail,
+20:   PageSummary,
+198:     const page = await rpc<PageDetail>(app, owner, "pages/get", { pageId, link: true });
+200:       visibility: "private",
+201:       shareUrl: null,
+209:     const { shareUrl } = await rpc<{ shareUrl: string }>(app, owner, "pages/setVisibility", {
+211:       visibility: "link",
+213:     const open = () => app.request(`${SHARED_PAGE_PATH_PREFIX}${shareUrl.slice(-43)}`);
+215:     await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "private" });
+253:     const first = (await rpc<PageDetail>(app, owner, "pages/get", { pageId, version: 1 })).images;
+254:     const second = (await rpc<PageDetail>(app, owner, "pages/get", { pageId })).images;
+264:     const { shareUrl } = await rpc<{ shareUrl: string }>(app, owner, "pages/setVisibility", {
+266:       visibility: "link",
+269:       app.request(`${SHARED_PAGE_PATH_PREFIX}${shareUrl.slice(-43)}/images/${imageId}`);
+275:     await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "people" });
+313:     await rpc(app, owner, "pages/remove", { pageId });
+351:     const originalLink = await rpc<{ shareUrl: string }>(app, owner, "pages/setVisibility", {
+353:       visibility: "link",
+355:     const token = originalLink.shareUrl.slice(-43);
+357:     await rpc(app, owner, "pages/setVisibility", { ...input, visibility: "people" });
+404:       ["pages/get", input],
+405:       ["pages/rename", { ...input, title: "Hijacked title" }],
+406:       ["pages/remove", input],
+422:       currentVersion: 2,
+509:       currentVersion: 3,
+572:     await rpc(app, owner, "pages/setVisibility", { ...input, visibility: "private" });
+590:         visibility: "people",
+616:       data: { currentVersion: 2, versions: { create: { ...version, version: 2 } } },
+653:     await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "people" });
+851:     await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "people" });
+922:     expect((await rpc<PageDetail>(app, owner, "pages/get", input)).readerState).toEqual({});
+933:     expect((await rpc<PageDetail>(app, owner, "pages/get", input)).readerState).toEqual(saved);
+935:       (await rpc<PageDetail>(app, owner, "pages/get", { ...input, version: 1 })).readerState,
+942:     await rpc(app, owner, "pages/setVisibility", { ...input, visibility: "people" });
+967:     const kept = (await rpc<PageDetail>(app, owner, "pages/get", input)).readerState!;
+1104:     const second = await rpc<PageDetail>(app, cookie, "pages/get", { pageId, version: 2 });
+1106:     expect(second).toMatchObject({ version: 2, currentVersion: 3, title: "KPIs", botId: bot.id });
+1293:     const titles = (items: PageSummary[]) => items.map((item) => item.title);
+1295:     await rpc(app, cookie, "pages/pin", { pageId: oldest, pinned: true });
+1296:     const first = await rpc<{ items: PageSummary[]; nextCursor: string | null }>(
+1299:       "pages/list",
+1304:     const rest = await rpc<{ items: PageSummary[]; nextCursor: string | null }>(
+1307:       "pages/list",
+1313:       titles((await rpc<{ items: PageSummary[] }>(app, cookie, "pages/list", {})).items),
+1316:     const renamed = await rpc<PageSummary>(app, cookie, "pages/rename", {
+1323:     const share = (visibility: "private" | "link") =>
+1324:       rpc<{ visibility: string; shareUrl: string | null }>(app, cookie, "pages/setVisibility", {
+1326:         visibility,
+1333:     expect(new URL(firstLink.shareUrl!).pathname).toMatch(/^\/p\/q3-plan-[\w-]{43}$/);
+1334:     const opened = await read(firstLink.shareUrl!);
+1353:     const card = await rpc<PageDetail>(app, cookie, "pages/get", { pageId: middle });
+1354:     expect(card).toMatchObject({ visibility: "link", shareUrl: null });
+1356:     const linked = await rpc<PageDetail>(app, cookie, "pages/get", { pageId: middle, link: true });
+1357:     expect(linked.shareUrl).toBe(firstLink.shareUrl);
+1361:     expect((await read(firstLink.shareUrl!)).status).toBe(404);
+1362:     // Off means the stored token is gone too, not only hidden behind the visibility flag.
+1367:     expect(secondLink.shareUrl).not.toBe(firstLink.shareUrl);
+1368:     expect((await read(firstLink.shareUrl!)).status).toBe(404);
+1369:     expect((await read(secondLink.shareUrl!)).status).toBe(200);
+1372:     expect(await (await read(secondLink.shareUrl!)).json()).toMatchObject({ code: "/* saved */" });
+1373:     expect(await rpc<PageDetail>(app, cookie, "pages/get", { pageId: middle })).toMatchObject({
+1384:     expect(await rpc(app, otherCookie, "pages/list", {})).toEqual({ items: [], nextCursor: null });
+1386:       ["pages/get", { pageId: middle }],
+1387:       ["pages/rename", { pageId: middle, title: "Mine" }],
+1388:       ["pages/setVisibility", { pageId: middle, visibility: "private" }],
+1389:       ["pages/pin", { pageId: middle, pinned: true }],
+1390:       ["pages/remove", { pageId: middle }],
+1394:     expect((await read(secondLink.shareUrl!)).status).toBe(200);
+1398:       const first = raw(app, cookie, "pages/remove", { pageId: middle });
+1400:       const second = raw(app, cookie, "pages/remove", { pageId: middle });
+1405:     expect((await read(secondLink.shareUrl!)).status).toBe(404);
+1424:     const share = (visibility: "private" | "link") =>
+1425:       rpc<{ visibility: string; shareUrl: string | null }>(app, cookie, "pages/setVisibility", {
+1427:         visibility,
+1433:         select: { visibility: true, shareSecretId: true },
+1440:     const live = await rpc<PageDetail>(app, cookie, "pages/get", { pageId, link: true });
+1441:     expect(links.map((link) => link.shareUrl)).toEqual([live.shareUrl, live.shareUrl]);
+1445:     expect(await secrets()).toBe(after?.visibility === "link" ? 1 : 0);
+1446:     expect(Boolean(after?.shareSecretId)).toBe(after?.visibility === "link");
+1456:       const linking = rpc(app, cookie, "pages/setVisibility", {
+1458:         visibility: "link",
+1461:       const removing = rpc(app, cookie, "pages/remove", { pageId: goneId });
+1495:         visibility: "link",
+1530:       visibility: "private",
+1548:       const link = await rpc<{ shareUrl: string }>(app, cookie, "pages/setVisibility", {
+1550:         visibility: "link",
+1552:       return { pageId, shareUrl: link.shareUrl };
+1563:     expect((await read(own.shareUrl)).status).toBe(200);
+1566:     expect((await read(own.shareUrl)).status).toBe(404);
+1569:     expect((await read(shared.shareUrl)).status).toBe(200);
+1626:           visibility: "link",
+1713:       ["pages/get", { pageId }],
+1714:       ["pages/rename", { pageId, title: "Taken" }],
+1715:       ["pages/setVisibility", { pageId, visibility: "link" }],
+1716:       ["pages/pin", { pageId, pinned: true }],
+1717:       ["pages/remove", { pageId }],
+1723:       expect(await rpc(app, cookie, "pages/list", {}, spaceId)).toEqual({
+1733:       visibility: "private",
+1780:         visibility: "link",
+1874:       await tx.page.update({ where: { id: pageId }, data: { currentVersion: 2 } });
+1967:       } = await rpc(app, cookie, "pages/list", { limit: 1, ...(cursor ? { cursor } : {}) });
+1975:     const found = await rpc<{ items: { title: string }[] }>(app, cookie, "pages/list", {
+2042:     expect((await rpc<PageDetail>(app, owner, "pages/get", { pageId })).readerState).toEqual({
+2063:         await app.request(`/rpc/pages/get`, {
+2082:     await rpc(app, owner, "pages/remove", { pageId });
+2150:       await tx.page.update({ where: { id: pageId }, data: { currentVersion: 2 } });
+2235:         "pages/routineAction",
+2247:         currentVersion: 2,

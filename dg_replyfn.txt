@@ -1,0 +1,305 @@
+1039:   const first = turns[0];
+1040:   if (first && first.role === "system" && typeof first.content === "string")
+1041:     return [{ ...first, content: first.content + context }, ...turns.slice(1)];
+1042:   return [{ role: "system", content: context.trim() }, ...turns];
+1043: }
+1044: async function reply(uid: string, botId: string, chatId: string, bot: StoredBot, turns: ChatTurn[], runId: string, groupId?: string, callId?: string, crossBot = false) {
+1045:   replying.add(chatId);
+1046:   const startedAt = new Date().toISOString();
+1047:   emit(uid, botId, chatId, "run.started", { trigger: "user", runCreatedAt: startedAt, userId: uid }, runId);
+1048:   const replyRef = push(dbRef("messages", uid, chatId));
+1049:   const messageId = replyRef.key as string;
+1050:   const replySeq = nextSeq();
+1051:   let lastShown = "";
+1052:   let lastEmit = 0;
+1053:   const show = (text: string, force = false) => {
+1054:     if (callId) return; // a call speaks the finished reply once
+1055:     if (!text || text === lastShown) return;
+1056:     const at = Date.now();
+1057:     if (!force && at - lastEmit < 80) return;
+1058:     const first = lastEmit === 0;
+1059:     lastShown = text;
+1060:     lastEmit = at;
+1061:     emit(uid, botId, chatId, first ? "thread.message.created" : "thread.message.updated", {
+1062:       messageId,
+1063:       role: "bot",
+1064:       seq: replySeq,
+1065:       blocks: [{ kind: "text", text }],
+1066:     }, runId);
+1067:   };
+1068:   // Status words while the model works: Thinking… then Searching… Crafting… Flux reccing…
+1069:   let gotText = false;
+1070:   const statuses = modelIdOf(bot) === S1_MODEL ? ["Thinking…", "Searching…", "Crafting…", "Flux reccing…"] : ["Thinking…", "Crafting…", "Flux reccing…"];
+1071:   const timers = statuses.map((word, i) => setTimeout(() => { if (!gotText) show(`_${word}_`, true); }, i === 0 ? 0 : 1500 * i * i));
+1072:   const showReal = (text: string) => {
+1073:     if (!text) return;
+1074:     gotText = true;
+1075:     show(text);
+1076:   };
+1077:   void countWeeklyMessage(uid);
+1078:   let saved: StoredMessage;
+1079:   try {
+1080:     let model = modelIdOf(bot);
+1081:     let note = "";
+1082:     if (model === S2_MODEL && !(await countS2Message(uid))) {
+1083:       model = S1_MODEL;
+1084:       note = `\n\n_You've used all your Jolts S2 messages this month, so Jolts S1 answered. S2 resets on the 1st — or earn Jolt coins in Settings → Plans for more._`;
+1085:     }
+1086:     const askedNow = (() => {
+1087:       const u = [...turns].reverse().find((t) => t.role === "user");
+1088:       return typeof u?.content === "string" ? u.content : (u?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
+1089:     })();
+1090:     let foundSources: { title: string; url: string; snippet?: string }[] = [];
+1091:     const hasImage = turns.some((t) => Array.isArray(t.content) && t.content.some((p) => p.type === "image_url"));
+1092:     if (!hasImage && model !== S2_MODEL && wantsWebSearch(askedNow)) {
+1093:       foundSources = await searchWeb(askedNow).catch(() => []);
+1094:       turns = withSearchContext(turns, askedNow, foundSources);
+1095:     }
+1096:     let result;
+1097:     if (hasImage) {
+1098:       try {
+1099:         result = await groqReply(`${VISION_MODEL}#vision`, turns, (partial) => showReal(stripCommands(partial)));
+1100:       } catch {
+1101:         const textOnly = turns.map((t) => (Array.isArray(t.content) ? { ...t, content: t.content.map((p) => (p.type === "text" ? p.text : "[An image was attached but could not be viewed right now.]")).join("\n") } : t));
+1102:         result = await groqReply(model, textOnly, (partial) => showReal(stripCommands(partial)));
+1103:       }
+1104:     } else {
+1105:       result = await groqReply(model, turns, (partial) => showReal(stripCommands(partial)));
+1106:     }
+1107:     if (foundSources.length) result = { ...result, sources: foundSources };
+1108:     const lastUser = [...turns].reverse().find((t) => t.role === "user");
+1109:     const asked = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ");
+1110:     const made = crossBot ? [] : await runBotCommands(uid, result.text, asked);
+1111:     const answers = crossBot ? [] : await runAskCommands(uid, botId, bot.name || "jolts", result.text);
+1112:     const madeFiles = crossBot ? [] : await saveCodeFiles(uid, botId, result.text);
+1113:     let text = stripCommands(result.text);
+1114:     if (madeFiles.length) text = withoutSavedCode(text);
+1115:     if (made.length) text += `\n\n${made.map((name) => `✅ Created **${name}**. Open it from your bots list, or ask me to message it.`).join("\n")}`;
+1116:     if (answers.length) text += `\n\n${answers.join("\n\n")}`;
+1117:     if (madeFiles.length) text += `\n\n${madeFiles.map((f) => `📄 Saved **${f.name}**. Tap the file below to preview it.`).join("\n")}`;
+1118:     if (!text.trim()) text = "Done.";
+1119:     text += note;
+1120:     const reward = await claimDailyCoins(uid).catch(() => null);
+1121:     if (reward) {
+1122:       text += `\n\n🪙 +${reward.awarded} Jolt coins for chatting today${reward.streak > 1 ? ` · ${reward.streak}-day streak` : ""}.`;
+1123:     }
+1124:     saved = {
+1125:       role: "assistant",
+1126:       botId,
+1127:       ...(callId ? { callId } : {}),
+1128:       text,
+1129:       createdAt: Date.now(),
+1130:       seq: replySeq,
+1131:       model: result.model,
+1132:       ...(result.sources.length ? { sources: result.sources } : {}),
+1133:       ...(madeFiles.length ? { files: madeFiles } : {}),
+1134:     };
+1135:   } catch (error) {
+1136:     saved = {
+1137:       ...(callId ? { callId } : {}),
+1138:       role: "error",
+1139:       text: error instanceof Error && error.message ? error.message : "The reply failed.",
+1140:       createdAt: Date.now(),
+1141:       seq: replySeq,
+1142:     };
+1143:   }
+1144:   for (const t of timers) clearTimeout(t);
+1145:   try {
+1146:     await set(replyRef, saved);
+1147:     await update(dbRef("chats", uid, chatId), { updatedAt: Date.now() });
+1148:     if (groupId) await update(dbRef("users", uid, "groups", groupId), { updatedAt: Date.now(), preview: `${bot.name}: ${(saved.text ?? "").slice(0, 180)}` });
+1149:     else await update(dbRef("jolts", uid, botId), { updatedAt: Date.now(), "rk/preview": (saved.text ?? "").slice(0, 200) });
+1150:   } catch {
+1151:     // The reply still shows in this session; it just was not saved.
+1152:   }
+1153:   emit(uid, botId, chatId, "thread.message.created", { messageId, role: "bot", seq: replySeq, blocks: blocksFor(saved), botId, ...(callId ? { callId } : {}) }, runId);
+1154:   if (saved.role === "assistant" && /✅ Created/.test(saved.text ?? "")) emitRoster();
+1155:   emit(uid, botId, chatId, "run.completed", { trigger: "user", runCreatedAt: startedAt, completedAt: new Date().toISOString() }, runId);
+1156:   replying.delete(chatId);
+1157: }
+1158: 
+1159: // ---------------------------------------------------------------------------------------------
+1160: // Procedures
+1161: 
+1162: type Input = Record<string, unknown>;
+1163: const s = (value: unknown) => (typeof value === "string" ? value : undefined);
+1164: 
+1165: async function me(user: User) {
+1166:   const uid = user.uid;
+1167:   return {
+1168:     meetingsEnabled: false,
+1169:     maxUploadSizeBytes: 1_000_000,
+1170:     maxAttachmentsPerMessage: 6,
+1171:     labs: [],
+1172:     labsAvailable: [],
+1173:     ticketBoardEnabled: false,
+1174:     phoneCallsEnabled: false,
+1175:     navLinks: [],
+1176:     userId: uid,
+1177:     email: user.email ?? `${uid}@users.jolts.local`,
+1178:     name: displayName(user),
+1179:     spaceId: spaceIdFor(uid),
+1180:     isDeploymentOwner: false,
+1181:     isAdmin: isAdminEmail(user.email),
+1182:     needsModel: false,
+1183:     starterCredits: false,
+1184:     defaultProvider: GROQ_PROVIDER,
+1185:     defaultModel: "jolts-s1",
+1186:     defaultCredentialId: null,
+1187:     hostCredentialProvider: GROQ_PROVIDER,
+1188:     hostCredentialSource: "jolts",
+1189:     computerHost: null,
+1190:     canChooseHostComputer: false,
+1191:     sandboxProvider: "none",
+1192:     computerSettingsEnabled: false,
+1193:     templateSharingEnabled: false,
+1194:     mcpStdioEnabled: false,
+1195:     avatarStyle: "organic",
+1196:     botAvatarSet: "organic",
+1197:     timezone: null,
+1198:     billingEnabled: false,
+1199:     needsSignupSurvey: false,
+1200:     onboardingWalkthrough: false,
+1201:     paymentWalletProvider: null,
+1202:     accountCreatedAt: user.metadata.creationTime ? new Date(user.metadata.creationTime).toISOString() : undefined,
+1203:     dismissedChangelogIds: [],
+1204:   };
+1205: }
+1206: 
+1207: async function spacesList(user: User) {
+1208:   const bots = await listBots(user.uid);
+1209:   const groups = await listGroups(user.uid).catch(() => []);
+1210:   const spaceGroups = groups.map(({ archivedAt: _a, threadId: _t, createdAt: _c, ...rest }) => rest);
+1211:   const id = spaceIdFor(user.uid);
+1212:   const spaceBots = bots.map((b) => ({
+1213:     id: b.id,
+1214:     spaceId: b.spaceId,
+1215:     name: b.name,
+1216:     title: b.title,
+1217:     color: b.color,
+1218:     avatarSet: b.avatarSet,
+1219:     notifyOnFinish: b.notifyOnFinish,
+1220:     muted: b.muted,
+1221:     pinned: b.pinned,
+1222:     sectionId: null,
+1223:     unread: false,
+1224:     snoozedUntil: null,
+1225:     parentBotId: null,
+1226:     preview: b.preview,
+1227:     status: b.status,
+1228:     threadStatus: b.threadStatus,
+1229:     runErrorId: null,
+1230:     updatedAt: b.updatedAt,
+1231:     conversationMode: b.conversationMode,
+1232:     access: b.access,
+1233:     canEdit: true,
+1234:     canManageAccess: false,
+1235:     isPrimary: false,
+1236:   }));
+1237:   return {
+1238:     current: { id, name: "jolts", bots, groups, externalConversations: [], botSections: [] },
+1239:     spaces: [
+1240:       {
+1241:         id,
+1242:         name: "jolts",
+1243:         isDefault: true,
+1244:         hasContent: bots.length > 0,
+1245:         canRename: false,
+1246:         canDelete: false,
+1247:         shared: false,
+1248:         hasGuests: false,
+1249:         inHomeOrganization: true,
+1250:         botCount: bots.length,
+1251:         bots: spaceBots,
+1252:         groups: spaceGroups,
+1253:         externalConversations: [],
+1254:         botSections: [],
+1255:       },
+1256:     ],
+1257:     firstBotDue: false,
+1258:   };
+1259: }
+1260: 
+1261: const BOT_SETTING_KEYS = [
+1262:   "description",
+1263:   "title",
+1264:   "color",
+1265:   "avatarSet",
+1266:   "notifyOnFinish",
+1267:   "muted",
+1268:   "pinned",
+1269:   "voiceId",
+1270:   "autoSpeak",
+1271:   "speakInInternalMeetings",
+1272:   "speakInExternalMeetings",
+1273:   "thinkingLevel",
+1274:   "teamChatAmbientEnabled",
+1275:   "teamChatRules",
+1276:   "crossSpaceCommunication",
+1277:   "dailyCheckIns",
+1278:   "isPrimary",
+1279:   "proactiveEnabled",
+1280:   "fleetManagement",
+1281:   "replyMode",
+1282:   "conversationMode",
+1283:   "disabledBuiltinTools",
+1284:   "memoryScope",
+1285:   "modelCredentialId",
+1286: ] as const;
+1287: 
+1288: async function createBot(uid: string, input: Input) {
+1289:   const name = s(input.name)?.trim();
+1290:   if (!name) throw new RpcFailure(400, "Give the bot a name.", "BAD_REQUEST");
+1291:   const now = Date.now();
+1292:   const id = s(input.id) && /^c[a-z0-9]{24}$/.test(s(input.id)!) ? s(input.id)! : (push(dbRef("jolts", uid)).key as string);
+1293:   const rk: Record<string, unknown> = {};
+1294:   for (const key of BOT_SETTING_KEYS) if (input[key] !== undefined) rk[key] = input[key];
+1295:   const stored: StoredBot = {
+1296:     name,
+1297:     instructions: s(input.instructions) ?? "",
+1298:     model: DEFAULT_MODEL,
+1299:     memory: "",
+1300:     createdAt: now,
+1301:     updatedAt: now,
+1302:     rk,
+1303:   };
+1304:   await set(dbRef("jolts", uid, id), stored);
+1305:   await mainChatId(uid, id, stored);
+1306:   return toBot(uid, id, await readBot(uid, id));
+1307: }
+1308: 
+1309: const WELCOME = (name: string) => `Hey ${name}! ⚡ I'm **Jolts**, your main bot. Welcome to jolts.
+1310: 
+1311: Here's what you can do:
+1312: 
+1313: - **Chat with me** about anything. I run on **Jolts S1**, which is fast and searches the web live.
+1314: - **Make more bots.** Just ask me, like "make me a bot that helps with Spanish homework", and I'll create it. You can also tap **New bot**.
+1315: - **Pick a model** per bot in its settings: **Jolts S1** (default, unlimited) or **Jolts S2** (stronger reasoning, ${LIMITS.s2Monthly} free messages a month).
+1316: - **Voice calls** with any bot: ${LIMITS.voiceDaily} voice messages a day, ${LIMITS.voiceWeekly} a week on the free plan.
+1317: - **Memory.** Tell a bot to remember something and it keeps it in its memory, which you can edit any time.
+1318: - **Avatars** that look around and blink. Change any bot's look in its profile.
+1319: - **Settings → Usage** shows how much S2 and voice you have left.
+1320: 
+1321: What should we work on first?`;
+1322: 
+1323: /** Creates the user's main bot once, with a welcome message that walks through the app. */
+1324: const mainBotRuns = new Map<string, Promise<void>>();
+1325: /** One creation at a time per user, so parallel screens never make two main bots. */
+1326: function ensureMainBot(uid: string, name: string): Promise<void> {
+1327:   let run = mainBotRuns.get(uid);
+1328:   if (!run) {
+1329:     run = ensureMainBotOnce(uid, name).finally(() => setTimeout(() => mainBotRuns.delete(uid), 5000));
+1330:     mainBotRuns.set(uid, run);
+1331:   }
+1332:   return run;
+1333: }
+1334: async function ensureMainBotOnce(uid: string, name: string): Promise<void> {
+1335:   const marker = dbRef("users", uid, "mainBotId");
+1336:   const existing = (await get(marker).catch(() => null))?.val();
+1337:   if (typeof existing === "string" && existing) return;
+1338:   const bots = await readBots(uid);
+1339:   if (Object.keys(bots).length) {
+1340:     await set(marker, Object.keys(bots)[0]!).catch(() => undefined);
+1341:     return;
+1342:   }
+1343:   const bot = await createBot(uid, {
